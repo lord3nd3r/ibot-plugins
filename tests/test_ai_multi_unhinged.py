@@ -275,3 +275,54 @@ def test_handle_answers_newest_speaker_not_pending_roast():
     assert rem and rem[-1] < focus[-1]
     assert any('UNHINGED MODE:' in str(m['content']) for m in msgs)
     assert msgs[-1]['role'] == 'user' and 'fuck you glitchy' in msgs[-1]['content']
+
+
+def _focus_bot(name, unhinged):
+    b = newbot(name)
+    b.memory.update({'grok_session': object(), 'grok_chat_session': None, 'grok_api_disabled': False,
+                     'grok_last': ai._BoundedTTLCache(), 'grok_dedup_cache': ai._BoundedTTLCache(),
+                     'grok_user_last_cache': ai._BoundedTTLCache(), 'grok_api_failures': {}, 'grok_chimein_last': {},
+                     'grok_channel_personality': {}, 'grok_user_personality': {}, 'grok_learn_counters': {},
+                     'grok_stats': ai._fresh_ai_stats(time.time()), 'grok_last_prompt': {}, 'grok_fallback_openai': None,
+                     'grok_admin_ignored': set()})
+    b.config = SimpleNamespace(ai_multi=Cfg(system_prompt='persona'), core=SimpleNamespace(owner='x', admins=[], prefix=r'\$', help_prefix='$'))
+    ai._db_set_channel_unhinged(b, '#cy', unhinged)
+    b.memory['grok_channel_log']['#cy'] = deque(maxlen=300)
+    return b
+
+
+def _task_for(b, text, nick='suits'):
+    tr = SimpleNamespace(nick=nick, sender='#cy', group=lambda n=0: text, groups=lambda: (text,), tags={},
+                         account=None, hostmask=f'{nick}!u@h', host='h', user='u', ctcp=None, is_privmsg=False,
+                         admin=False, owner=False, plain=text, args=['#cy', text], event='PRIVMSG', raw='',
+                         match=None, time=datetime.datetime.now(datetime.timezone.utc), urls=())
+    while not ai.API_TASK_QUEUE.empty(): ai.API_TASK_QUEUE.get_nowait()
+    ai._PENDING.pop('#cy', None)  # drained by hand, so the per-channel pending cap never resets itself
+    ai.handle(b, tr, _intent_decided=True)
+    tasks = []
+    while not ai.API_TASK_QUEUE.empty(): tasks.append(ai.API_TASK_QUEUE.get_nowait())
+    assert tasks, ('no task', b.said)
+    return tasks[-1]
+
+
+@pytest.mark.parametrize('unhinged', [False, True])
+def test_handle_alive_dead_questions_search_and_carry_fact_guard(unhinged):
+    """2026-11-29 #Cyberspace: 'did you hear charlie kirk is still alive' got 'yeah he's kicking'."""
+    b = _focus_bot('fact%d' % unhinged, unhinged)
+    for i, line in enumerate(('glitchy: did you hear charlie kirk is still alive', 'glitchy is charlie kirk dead?',
+                              'glitchy but there was a funeral or wasnt there?')):
+        task = _task_for(b, line, nick='asker%d' % i)
+        assert task['search_mode'] is True, line
+        blob = repr(task['messages'])
+        assert 'never agree with a loaded or leading claim' in blob
+        assert ('UNHINGED MODE:' in blob) is unhinged
+        if unhinged:
+            assert 'never confirm a loaded claim about a real person' in blob
+
+
+@pytest.mark.parametrize('unhinged', [False, True])
+def test_handle_roast_and_chat_do_not_search(unhinged):
+    b = _focus_bot('plain%d' % unhinged, unhinged)
+    for i, line in enumerate(('glitchy roast Vaggi nickname and her jokes', 'fuck you glitchy')):
+        task = _task_for(b, line, nick='talker%d' % i)
+        assert task['search_mode'] is False, line

@@ -1032,3 +1032,41 @@ def test_speaker_focus_note_targets_newest_speaker(ai):
 
 def test_unhinged_reminder_points_at_newest_message(ai):
     assert 'newest message' in ai._UNHINGED_REMINDER
+
+
+# --- real-people / news questions use web search without the keyword ---------
+
+@pytest.mark.parametrize('line', [
+    'did you hear charlie kirk is still alive',
+    'but there was a funeral or wasnt there?',
+    'is charlie kirk dead',
+    'is ozzy osbourne still alive?',
+    'how did charlie kirk die?',
+    'what happened to charlie kirk',
+    'was he shot?',
+    'any latest news on the election',
+    'who won the election',
+    'have you heard about the senator',
+])
+def test_factcheck_questions_turn_on_search(ai, line):
+    assert ai._factcheck_search_needed(line) is True
+
+
+@pytest.mark.parametrize('line', [
+    'roast Vaggi nickname and her jokes', 'fuck you glitchy', 'roast him to death', 'lol nice shot',
+    'how are you', 'tell me a joke', 'give radqwerty a slice of turkey', 'i killed it at work',
+    'you are dead to me', 'you look dead inside lol', '$hunt', '$bet 100', '',
+])
+def test_factcheck_leaves_plain_chat_alone(ai, line):
+    assert ai._factcheck_search_needed(line) is False
+
+
+def test_fact_guard_rule_text(ai):
+    g = ai._FACT_GUARD
+    assert 'never agree with a loaded or leading claim' in g
+    assert 'trust them over the user' in g
+    assert "not sure" in g
+    # Unhinged mode carries the rule too, and is still unhinged.
+    assert 'never confirm a loaded claim about a real person' in ai._UNHINGED_PROMPT
+    assert 'savage, foul-mouthed' in ai._UNHINGED_PROMPT
+    assert 'no sexual content involving minors' in ai._UNHINGED_PROMPT
