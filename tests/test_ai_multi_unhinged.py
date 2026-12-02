@@ -326,3 +326,57 @@ def test_handle_roast_and_chat_do_not_search(unhinged):
     for i, line in enumerate(('glitchy roast Vaggi nickname and her jokes', 'fuck you glitchy')):
         task = _task_for(b, line, nick='talker%d' % i)
         assert task['search_mode'] is False, line
+
+
+def test_handle_does_not_reanswer_hidden_unhinged_question():
+    """2026-12-02 #Cyberspace: after $unhinged off, 'review Citizen Vigilante'
+    also re-answered End3r's earlier excuses question because that unhinged
+    reply was stripped from context, leaving the question looking open.
+    """
+    b = _focus_bot('excuses', False)
+    now = time.time()
+    ai._unhinged_record(b, '#cy', True, now=now - 540)
+    ai._unhinged_record(b, '#cy', False, now=now - 520)
+    b.memory['grok_channel_settings_cache']['#cy'] = {'unhinged': 0}
+    q = 'how do u call people who always make excuses and never admit their fault?'
+    vulgar = "spineless blame-shifters who rewrite every fuckup as someone else's fault"
+    b.memory['grok_channel_log']['#cy'] = deque([
+        ('Golden1', 'glitchy ' + q, now - 720),
+        ('glitchy', 'Golden1: excuse artists dodging blame like pros', now - 710),
+        ('End3r', '$unhinged on', now - 540),
+        ('glitchy', 'Unhinged mode is ON for #Cyberspace.', now - 540),
+        ('End3r', 'glitchy ' + q, now - 535),
+        ('glitchy', vulgar, now - 530),
+        ('End3r', 'better', now - 525),
+        ('End3r', '$unhinged off', now - 520),
+        ('glitchy', 'Unhinged mode is OFF for #Cyberspace.', now - 520),
+        ('Golden1', 'Katia review Citizen Vigilante', now - 20),
+        ('KSCC', 'Golden1, Citizen Vigilante sounds like a clumsy, grim revenge thriller: critics fault its flat characters', now - 10),
+        ('Golden1', 'lol', now - 5),
+        ('End3r', 'glitchy review Citizen Vigilante', now),
+    ], maxlen=300)
+    with sqlite3.connect(b.memory['grok_db_path']) as c:
+        c.execute(
+            'INSERT INTO grok_user_history (nick, source, role, text, ts) VALUES (?,?,?,?,?)',
+            ('end3r', '#cy', 'user', q, iso(now - 535)),
+        )
+        c.execute(
+            'INSERT INTO grok_user_history (nick, source, role, text, ts) VALUES (?,?,?,?,?)',
+            ('end3r', '#cy', 'assistant', vulgar, iso(now - 530)),
+        )
+    task = _task_for(b, 'glitchy review Citizen Vigilante', nick='End3r')
+    msgs = task['messages']
+    blob = repr(msgs)
+    user_turns = [m['content'] for m in msgs if m['role'] == 'user']
+    assert user_turns and 'review Citizen Vigilante' in user_turns[-1]
+    for content in user_turns[:-1]:
+        assert 'always make excuses' not in content, content
+    assert vulgar not in blob
+    assert 'spineless blame-shifters' not in blob
+    assert ai._UNHINGED_REPLY_PLACEHOLDER in blob
+    assert 'excuse artists dodging blame' in blob
+    assert 'UNHINGED MODE:' not in blob
+    assert 'Questions from that period were already answered' in blob
+    assert 'never agree with a loaded or leading claim' in blob
+    focus = [m['content'] for m in msgs if m['role'] == 'system' and 'The next user message is from End3r' in m['content']]
+    assert focus and 'already answered' in focus[-1] and 'do not answer them again' in focus[-1]

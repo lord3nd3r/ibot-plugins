@@ -1024,6 +1024,7 @@ def test_speaker_focus_note_targets_newest_speaker(ai):
     assert 'from End3r' in note
     assert 'comeback aimed at End3r' in note
     assert 'Golden1' in note and 'do NOT carry them out' in note
+    assert 'already answered' in note and 'do not answer them again' in note
     plain = ai._speaker_focus_note('End3r', 'glitchy', [])
     assert 'Golden1' not in plain and 'do NOT carry them out' not in plain
     # The speaker and the bot are never listed as "others".
@@ -1070,3 +1071,17 @@ def test_fact_guard_rule_text(ai):
     assert 'never confirm a loaded claim about a real person' in ai._UNHINGED_PROMPT
     assert 'savage, foul-mouthed' in ai._UNHINGED_PROMPT
     assert 'no sexual content involving minors' in ai._UNHINGED_PROMPT
+
+
+def test_hidden_unhinged_reply_is_stubbed_and_drops_prior_user_turn(ai):
+    turns = [('End3r', 'how do u call people who always make excuses')]
+    ai._drop_preceding_user_turn(turns, 'glitchy')
+    assert turns == []
+    turns = [('glitchy', 'tame earlier')]
+    ai._drop_preceding_user_turn(turns, 'glitchy')
+    assert turns == [('glitchy', 'tame earlier')]
+    hidden = [[100.0, 200.0]]
+    assert ai._context_line_text('glitchy', 'spineless blame-shifters', 150.0, 'glitchy', hidden) == ai._UNHINGED_REPLY_PLACEHOLDER
+    assert ai._context_line_text('End3r', 'how do u call people', 150.0, 'glitchy', hidden) == 'how do u call people'
+    assert ai._context_line_text('glitchy', 'excuse artists', 250.0, 'glitchy', hidden) == 'excuse artists'
+    assert 'already answered' in ai._UNHINGED_OFF_NOTE

@@ -2524,7 +2524,8 @@ UNHINGED_OFF_NOTE_SECS = 6 * 3600
 _UNHINGED_OFF_NOTE = (
     "Unhinged mode is now OFF in this channel. Any vulgar, savage or crude replies of yours earlier in this "
     "conversation were from that mode and must NOT be imitated. Reply in your normal default style: friendly, "
-    "playful, no vulgarity or crude insults, and keep roasts PG."
+    "playful, no vulgarity or crude insults, and keep roasts PG. Questions from that period were already "
+    "answered; do not answer them again."
 )
 
 # Unhinged sessions are tracked as on/off intervals per channel (grok_unhinged_intervals, mirrored
@@ -2532,6 +2533,9 @@ _UNHINGED_OFF_NOTE = (
 # fall inside an interval are left out of context; everyone else's lines and tame replies stay.
 # Closed intervals older than this are pruned (well past the 6h history / 3h log windows).
 UNHINGED_INTERVAL_KEEP_SECS = HISTORY_RETENTION_DAYS * 86400
+# When an unhinged reply is hidden from context, leave this stub so the question
+# it answered does not look like it is still waiting.
+_UNHINGED_REPLY_PLACEHOLDER = '[already answered]'
 
 
 def _unhinged_lock(bot):
@@ -2663,6 +2667,24 @@ def _unhinged_ts_hidden(intervals, ts):
     if ts is None:
         return True
     return any(_unhinged_covers(iv, float(ts)) for iv in intervals)
+
+
+def _unhinged_hide_own_line(nick, ts, bot_nick, intervals):
+    """True if this is the bot's own line from a hidden unhinged interval."""
+    return bool(intervals) and str(nick).lower() == str(bot_nick).lower() and _unhinged_ts_hidden(intervals, ts)
+
+
+def _context_line_text(nick, text, ts, bot_nick, intervals):
+    """Channel-log text for the model: hidden unhinged bot lines become a stub."""
+    if _unhinged_hide_own_line(nick, ts, bot_nick, intervals):
+        return _UNHINGED_REPLY_PLACEHOLDER
+    return text
+
+
+def _drop_preceding_user_turn(turns, bot_nick):
+    """Remove the user question that a just-omitted assistant reply had answered."""
+    if turns and str(turns[-1][0]).lower() != str(bot_nick).lower():
+        turns.pop()
 
 
 def _messages_unhinged(messages):
@@ -4450,7 +4472,9 @@ def _speaker_focus_note(speaker, bot_nick, others=()):
         f"The next user message is from {speaker}. Reply to {speaker} and to that message only. "
         f"If {speaker} insults, swears at or teases you, fire back at {speaker} with a comeback aimed at "
         f"{speaker}; do not aim it at anyone else. The channel log and earlier turns are background only: "
-        f"do not continue your previous reply or its target unless {speaker} asks for more."
+        f"do not continue your previous reply or its target unless {speaker} asks for more. "
+        f"Earlier questions in the log or history were already answered, even if the old reply is missing "
+        f"or shown as '{_UNHINGED_REPLY_PLACEHOLDER}'; do not answer them again."
     )
     others = [o for o in (others or ()) if str(o).lower() not in (str(speaker).lower(), str(bot_nick).lower())]
     if others:
@@ -5091,8 +5115,8 @@ def _enqueue_channel_directive(bot, trigger, target_channel, directive_text, is_
         with chan_lock:
             chan_log_dq = bot.memory.get('grok_channel_log', {}).get(target_chan_low)
             if chan_log_dq and _dir_hide:
-                chan_log_dq = [(n, t, ts) for n, t, ts in chan_log_dq
-                               if not (n.lower() == bot_nick.lower() and _unhinged_ts_hidden(_dir_hide, ts))]
+                chan_log_dq = [(n, _context_line_text(n, t, ts, bot_nick, _dir_hide), ts)
+                               for n, t, ts in chan_log_dq]
             if chan_log_dq:
                 _replay_nicks = {str(n).lower() for n, _, _ in chan_log_dq}
                 _replay_nicks.discard(bot_nick.lower())
@@ -7991,8 +8015,8 @@ def handle(bot, trigger, _intent_decided=False):
                     if _cl_dq:
                         _age_cutoff = _now - CHIMEIN_MAX_AGE
                         _ci_hide = _unhinged_hidden_intervals(bot, _ch_key)
-                        _recent_lines = [(n, t) for n, t, ts in list(_cl_dq) if ts >= _age_cutoff
-                                         and not (n.lower() == bot.nick.lower() and _unhinged_ts_hidden(_ci_hide, ts))]
+                        _recent_lines = [(n, _context_line_text(n, t, ts, bot.nick, _ci_hide))
+                                         for n, t, ts in list(_cl_dq) if ts >= _age_cutoff]
                     if len(_recent_lines) >= CHIMEIN_MIN_ACTIVITY:
                         # Roll the dice
                         _chance = CHIMEIN_CHANCE_PCT
@@ -8663,6 +8687,8 @@ def handle(bot, trigger, _intent_decided=False):
         if db_entries:
             for role, text, _hts in db_entries:
                 if role == 'assistant' and _unhinged_ts_hidden(_unh_hide, _hts):
+                    # Leave the old question out too; otherwise it looks unanswered.
+                    _drop_preceding_user_turn(relevant_turns, bot_nick)
                     continue
                 nick = bot_nick if role == 'assistant' else trigger.nick
                 relevant_turns.append((nick, text))
@@ -8676,8 +8702,10 @@ def handle(bot, trigger, _intent_decided=False):
                     continue
                 if nick not in (trigger.nick, bot_nick):
                     continue
-                # In-memory fallback has no timestamps: drop own lines if any session is tracked.
+                # In-memory fallback has no timestamps: drop own lines if any session is tracked,
+                # and the user turn they answered so the old question does not look open.
                 if nick == bot_nick and _unh_hide:
+                    _drop_preceding_user_turn(relevant_turns, bot_nick)
                     continue
                 relevant_turns.append((nick, text))
     else:
@@ -8707,8 +8735,8 @@ def handle(bot, trigger, _intent_decided=False):
                         chan_log_dq = bot.memory.get('grok_channel_log', {}).get(chan_low)
                         if chan_log_dq:
                             channel_entries.extend([
-                                (n, t) for n, t, _ts in chan_log_dq
-                                if not (n.lower() == bot_nick.lower() and _unhinged_ts_hidden(_rv_hide, _ts))])
+                                (n, _context_line_text(n, t, _ts, bot_nick, _rv_hide))
+                                for n, t, _ts in chan_log_dq])
                     pm_chan_loaded = True
             if not pm_chan_loaded:
                 with chan_lock:
@@ -8727,8 +8755,8 @@ def handle(bot, trigger, _intent_decided=False):
                 )
                 if chan_log_dq:
                     channel_entries = [
-                        (n, t) for n, t, _ts in chan_log_dq
-                        if not (n.lower() == bot_nick.lower() and _unhinged_ts_hidden(_unh_hide, _ts))]
+                        (n, _context_line_text(n, t, _ts, bot_nick, _unh_hide))
+                        for n, t, _ts in chan_log_dq]
         # Exclude the current trigger command message from the summary log if present
         if channel_entries and channel_entries[-1][0].lower() == trigger.nick.lower() and _REVIEW_INTENT_RE.search(channel_entries[-1][1]):
             channel_entries = channel_entries[:-1]
@@ -8791,10 +8819,11 @@ def handle(bot, trigger, _intent_decided=False):
                     'hammered', 'plastered', 'faded as hell', 'feeling blasted', 'blasted n relaxed',
                     'spacey w/ munchies', 'peace pipe', 'pilsner man'
                 )
-                # Channel off: drop only our own lines sent during unhinged sessions.
+                # Channel off: hidden unhinged replies become a stub so the question
+                # they answered does not look like it is still waiting.
                 for n, t, _lts in reversed(unique_bg):
                     if n.lower() == bot_nick.lower() and _unhinged_ts_hidden(_unh_hide, _lts):
-                        continue
+                        t = _UNHINGED_REPLY_PLACEHOLDER
                     if not is_pm and _channel_effects and any(k in _channel_effects for k in ('stoned', 'drunk', 'tripping')):
                         if n.lower() == bot_nick.lower() and any(m in t.lower() for m in _sober_markers):
                             continue
@@ -8862,8 +8891,8 @@ def handle(bot, trigger, _intent_decided=False):
                             chan_log_dq = bot.memory.get('grok_channel_log', {}).get(chan_low)
                             if chan_log_dq:
                                 channel_bg = [
-                                    (n, t) for n, t, _ts in chan_log_dq
-                                    if not (n.lower() == bot_nick.lower() and _unhinged_ts_hidden(_pmc_hide, _ts))]
+                                    (n, _context_line_text(n, t, _ts, bot_nick, _pmc_hide))
+                                    for n, t, _ts in chan_log_dq]
                         BG_MAX_LINES = 150
                         _pm_nicks = {str(n).lower() for n, _ in channel_bg}
                         _pm_nicks.discard(bot_nick.lower())
