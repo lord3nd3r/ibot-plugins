@@ -40,6 +40,17 @@ def _prefs(monkeypatch, ai, iana='America/Chicago', label='CDT', fmt='24'):
         ai, '_db_get_user_pref',
         lambda bot, nick: {'tz_iana': iana, 'tz_label': label, 'time_fmt': fmt},
     )
+    monkeypatch.setattr(ai, '_geocode_place_zone', lambda place: None)
+    monkeypatch.setattr(ai, '_coords_to_zone', lambda lat, lon: None)
+    monkeypatch.setattr(ai, '_weather_locations_map', lambda bot: {})
+
+
+@pytest.fixture(autouse=True)
+def _offline_geocode(ai, monkeypatch):
+    """Clock tests are frozen and offline; never call Open-Meteo or Nominatim."""
+    monkeypatch.setattr(ai, '_geocode_place_zone', lambda place: None)
+    monkeypatch.setattr(ai, '_coords_to_zone', lambda lat, lon: None)
+    monkeypatch.setattr(ai, '_weather_locations_map', lambda bot: {})
 
 
 def test_nov7_home_zone_uses_cst_not_saved_cdt_label(ai, monkeypatch):
@@ -131,8 +142,8 @@ def test_tokyo_japan_qualifiers_and_mismatched_country(ai, monkeypatch):
     assert ai._lookup_place('Sydney,Australia') == ('zone', 'Australia/Sydney')
     assert ai._lookup_place('Sao Paulo, Brazil') == ('zone', 'America/Sao_Paulo')
 
-    assert ai._lookup_place('Sydney, Japan') is None
-    assert ai._lookup_place('Hong Kong, China') is None
+    assert ai._lookup_place('Sydney, Japan') == ('mismatch', 'sydney japan')
+    assert ai._lookup_place('Hong Kong, China') == ('mismatch', 'hong kong china')
 
     bot = _Bot()
     assert ai._answer_local_clock(
@@ -193,3 +204,109 @@ def test_direct_drop_notice_is_rate_limited_and_skips_chimeins(ai):
     assert bot.notices == [('busy now', 'End3r')]
     ai._direct_drop_notice(bot, trig, 'empty reply', 'empty', is_chimein=True)
     assert len(bot.notices) == 1
+
+
+def test_us_and_canada_city_state_zones(ai, monkeypatch):
+    _prefs(monkeypatch, ai)
+    cases = [
+        ('what time is it in rapid city sd', 'America/Denver', 'MST'),
+        ('what time is it in Rapid City, SD?', 'America/Denver', 'MST'),
+        ('what time is it in Rapid City, South Dakota', 'America/Denver', 'MST'),
+        ('what time is it in sioux falls sd', 'America/Chicago', 'CST'),
+        ('what time is it in Springfield, IL', 'America/Chicago', 'CST'),
+        ('what time is it in calgary ab', 'America/Edmonton', None),
+        ('what time is it in Toronto, Ontario', 'America/Toronto', None),
+        ('what time is it in vancouver bc', 'America/Vancouver', None),
+    ]
+    for message, zone, abbrev in cases:
+        bot = _Bot()
+        assert ai._answer_local_clock(bot, _trig(), message, now_utc=NOV7_2246) is True
+        text = bot.said[0][0]
+        expected = ai._format_clock_in_zone(NOV7_2246, zone, False)
+        assert text == expected, (message, text, expected)
+        if abbrev:
+            assert abbrev in text
+
+
+def test_city_state_lookup_shapes(ai):
+    assert ai._lookup_place('rapid city sd') == ('zone', 'America/Denver')
+    assert ai._lookup_place('Rapid City, SD') == ('zone', 'America/Denver')
+    assert ai._lookup_place('sioux falls, south dakota') == ('zone', 'America/Chicago')
+    assert ai._lookup_place('el paso tx') == ('zone', 'America/Denver')
+    assert ai._lookup_place('pensacola fl') == ('zone', 'America/Chicago')
+    assert ai._lookup_place('portland or') == ('zone', 'America/Los_Angeles')
+    assert ai._lookup_place('portland me') == ('zone', 'America/New_York')
+    assert ai._clock_query('what time is it in south dakota')[0] == 'ambiguous'
+
+
+def test_tokyo_country_still_wins_over_region_parsing(ai):
+    assert ai._lookup_place('tokyo japan') == ('zone', 'Asia/Tokyo')
+    assert ai._lookup_place('Tokyo, France') == ('mismatch', 'tokyo france')
+    assert ai._clock_query('what time is it in Tokyo, France?')[0] == 'mismatch'
+
+
+def test_my_time_uses_saved_zone_and_not_utc_by_default(ai, monkeypatch):
+    assert ai._is_time_question('what is my time')
+    assert ai._clock_query('what is my time') == ('home', None)
+    assert ai._clock_query('my time') == ('home', None)
+    assert ai._clock_query("what's my timezone") == ('home', None)
+
+    _prefs(monkeypatch, ai, iana='America/Denver', label='MST', fmt='24')
+    bot = _Bot()
+    assert ai._answer_local_clock(bot, _trig('Syndus'), 'what is my time', now_utc=NOV7_2246)
+    assert bot.said[0][0] == ai._format_clock_in_zone(NOV7_2246, 'America/Denver', False)
+    assert 'UTC' not in bot.said[0][0]
+
+    monkeypatch.setattr(ai, '_db_get_user_pref', lambda bot, nick: {})
+    bot = _Bot()
+    assert ai._answer_local_clock(bot, _trig('Syndus'), 'what is my time', now_utc=NOV7_2246)
+    text = bot.said[0][0]
+    assert "don't know your timezone" in text
+    assert "I'm in MST" in text or "my timezone is mountain" in text
+    assert 'register_location' in text
+    assert 'UTC' not in text
+    assert '16:29' not in text
+    assert '22:46' not in text
+
+
+def test_my_time_can_use_weather_location(ai, monkeypatch):
+    monkeypatch.setattr(ai, '_db_get_user_pref', lambda bot, nick: {})
+    monkeypatch.setattr(
+        ai, '_weather_locations_map',
+        lambda bot: {'syndus': {'lat': 44.08, 'lon': -103.23, 'name': 'Rapid City'}},
+    )
+    monkeypatch.setattr(
+        ai, '_coords_to_zone',
+        lambda lat, lon: 'America/Denver' if float(lat) == 44.08 else None,
+    )
+    bot = _Bot()
+    assert ai._answer_local_clock(bot, _trig('Syndus'), 'what is my time', now_utc=NOV7_2246)
+    assert bot.said[0][0] == ai._format_clock_in_zone(NOV7_2246, 'America/Denver', False)
+
+
+def test_unknown_city_uses_geocode_but_mismatch_does_not(ai, monkeypatch):
+    _prefs(monkeypatch, ai)
+    called = []
+
+    def fake_geo(place):
+        called.append(place)
+        if 'mobridge' in str(place).lower():
+            return 'America/Chicago'
+        raise AssertionError('should not geocode ' + str(place))
+
+    monkeypatch.setattr(ai, '_geocode_place_zone', fake_geo)
+    bot = _Bot()
+    assert ai._answer_local_clock(
+        bot, _trig(), 'what time is it in mobridge sd', now_utc=NOV7_2246,
+    )
+    assert called == ['mobridge sd']
+    assert bot.said[0][0] == ai._format_clock_in_zone(NOV7_2246, 'America/Chicago', False)
+
+    called.clear()
+    bot = _Bot()
+    assert ai._answer_local_clock(
+        bot, _trig(), 'what time is it in Tokyo, France?', now_utc=NOV7_2246,
+    )
+    assert called == []
+    assert "don't know the timezone" in bot.said[0][0]
+    assert 'JST' not in bot.said[0][0]

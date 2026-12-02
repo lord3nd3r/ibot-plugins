@@ -368,11 +368,24 @@ _TOPIC_ANCHORED_RE = re.compile(
 )
 
 
+_MY_TIME_RE = re.compile(
+    r'^(?:(?:please|pls|plz|hey|yo)\s+)*'
+    r'(?:what(?:\s+is|\u2019s|\'s)?\s+my\s+(?:current\s+)?(?:time|date|day|tz|timezone|time\s*zone)'
+    r'|(?:what\s+time\s+is\s+it|(?:what(?:\s+is|\u2019s|\'s)?\s+)?the\s+time)\s+(?:for|at)\s+me'
+    r'|my\s+(?:current\s+)?(?:time|timezone|time\s*zone|tz))'
+    r'\s*\??$',
+    re.IGNORECASE,
+)
+
+
 def _is_time_question(text):
     """Current time/date question, not a historical or event question."""
-    if not text:
+    t = (text or '').strip()
+    if not t:
         return False
-    return bool(_TIME_INTENT_RE.search(text)) and not bool(_TIME_NON_CURRENT_RE.search(text))
+    if _MY_TIME_RE.match(t):
+        return True
+    return bool(_TIME_INTENT_RE.search(t)) and not bool(_TIME_NON_CURRENT_RE.search(t))
 
 
 def _detect_review_mode(user_message):
@@ -571,6 +584,175 @@ _COUNTRY_ZONES = {
 }
 _COUNTRY_ZONES['usa'] = _COUNTRY_ZONES['united states']
 _COUNTRY_ZONES['us'] = _COUNTRY_ZONES['united states']
+
+# US states and Canadian provinces for "City ST" / "City, State".
+# split=True: do not guess a zone from the region alone; use the city table or geocode.
+_REGION_CANON = {}
+_REGION_SPLIT = set()
+_REGION_ZONE = {}
+_REGION_CITIES = {}
+
+
+def _region_key(name):
+    return re.sub(r'\s+', ' ', str(name or '').replace('.', '').strip().lower())
+
+
+def _region_add(canon, zone, aliases, split=False, cities=None):
+    for name in (canon, *aliases):
+        _REGION_CANON[_region_key(name)] = canon
+    if split:
+        _REGION_SPLIT.add(canon)
+    elif zone:
+        _REGION_ZONE[canon] = zone
+    for city, city_zone in (cities or {}).items():
+        _REGION_CITIES[(canon, _region_key(city))] = city_zone
+
+
+_region_add('al', 'America/Chicago', ['alabama'])
+_region_add('ak', 'America/Anchorage', ['alaska'])
+_region_add('az', 'America/Phoenix', ['arizona'])
+_region_add('ar', 'America/Chicago', ['arkansas'])
+_region_add('ca', 'America/Los_Angeles', ['california'])
+_region_add('co', 'America/Denver', ['colorado'])
+_region_add('ct', 'America/New_York', ['connecticut'])
+_region_add('dc', 'America/New_York', ['district of columbia', 'washington dc', 'washington d c'])
+_region_add('de', 'America/New_York', ['delaware'])
+_region_add('ga', 'America/New_York', ['georgia'])
+_region_add('hi', 'Pacific/Honolulu', ['hawaii'])
+_region_add('il', 'America/Chicago', ['illinois'])
+_region_add('ia', 'America/Chicago', ['iowa'])
+_region_add('la', 'America/Chicago', ['louisiana'])
+_region_add('me', 'America/New_York', ['maine'])
+_region_add('md', 'America/New_York', ['maryland'])
+_region_add('ma', 'America/New_York', ['massachusetts'])
+_region_add('mn', 'America/Chicago', ['minnesota'])
+_region_add('ms', 'America/Chicago', ['mississippi'])
+_region_add('mo', 'America/Chicago', ['missouri'])
+_region_add('mt', 'America/Denver', ['montana'])
+_region_add('nv', 'America/Los_Angeles', ['nevada'])
+_region_add('nh', 'America/New_York', ['new hampshire'])
+_region_add('nj', 'America/New_York', ['new jersey'])
+_region_add('nm', 'America/Denver', ['new mexico'])
+_region_add('ny', 'America/New_York', ['new york'])
+_region_add('nc', 'America/New_York', ['north carolina'])
+_region_add('oh', 'America/New_York', ['ohio'])
+_region_add('ok', 'America/Chicago', ['oklahoma'])
+_region_add('pa', 'America/New_York', ['pennsylvania'])
+_region_add('ri', 'America/New_York', ['rhode island'])
+_region_add('sc', 'America/New_York', ['south carolina'])
+_region_add('ut', 'America/Denver', ['utah'])
+_region_add('vt', 'America/New_York', ['vermont'])
+_region_add('va', 'America/New_York', ['virginia'])
+_region_add('wa', 'America/Los_Angeles', ['washington', 'washington state'])
+_region_add('wv', 'America/New_York', ['west virginia'])
+_region_add('wi', 'America/Chicago', ['wisconsin'])
+_region_add('wy', 'America/Denver', ['wyoming'])
+_region_add('fl', None, ['florida'], split=True, cities={
+    'pensacola': 'America/Chicago', 'panama city': 'America/Chicago',
+    'destin': 'America/Chicago', 'fort walton beach': 'America/Chicago',
+    'crestview': 'America/Chicago', 'milton': 'America/Chicago',
+    'miami': 'America/New_York', 'orlando': 'America/New_York',
+    'tampa': 'America/New_York', 'jacksonville': 'America/New_York',
+    'tallahassee': 'America/New_York', 'st petersburg': 'America/New_York',
+    'fort lauderdale': 'America/New_York',
+})
+_region_add('id', None, ['idaho'], split=True, cities={
+    'boise': 'America/Boise', 'meridian': 'America/Boise', 'nampa': 'America/Boise',
+    'idaho falls': 'America/Boise', 'pocatello': 'America/Boise',
+    'twin falls': 'America/Boise',
+    "coeur d'alene": 'America/Los_Angeles', 'coeur d alene': 'America/Los_Angeles',
+    'lewiston': 'America/Los_Angeles', 'moscow': 'America/Los_Angeles',
+    'sandpoint': 'America/Los_Angeles', 'post falls': 'America/Los_Angeles',
+})
+_region_add('in', None, ['indiana'], split=True, cities={
+    'indianapolis': 'America/Indiana/Indianapolis',
+    'fort wayne': 'America/Indiana/Indianapolis',
+    'south bend': 'America/Indiana/Indianapolis',
+    'bloomington': 'America/Indiana/Indianapolis',
+    'evansville': 'America/Chicago', 'newburgh': 'America/Chicago',
+    'gary': 'America/Chicago', 'hammond': 'America/Chicago',
+})
+_region_add('ks', None, ['kansas'], split=True, cities={
+    'wichita': 'America/Chicago', 'topeka': 'America/Chicago',
+    'kansas city': 'America/Chicago', 'overland park': 'America/Chicago',
+    'lawrence': 'America/Chicago', 'sharon springs': 'America/Denver',
+})
+_region_add('ky', None, ['kentucky'], split=True, cities={
+    'louisville': 'America/Kentucky/Louisville', 'lexington': 'America/New_York',
+    'frankfort': 'America/New_York', 'paducah': 'America/Chicago',
+    'owensboro': 'America/Chicago', 'bowling green': 'America/Chicago',
+    'hopkinsville': 'America/Chicago',
+})
+_region_add('mi', None, ['michigan'], split=True, cities={
+    'detroit': 'America/Detroit', 'ann arbor': 'America/Detroit',
+    'grand rapids': 'America/Detroit', 'lansing': 'America/Detroit',
+    'flint': 'America/Detroit', 'marquette': 'America/Detroit',
+    'ironwood': 'America/Chicago', 'iron mountain': 'America/Chicago',
+    'menominee': 'America/Chicago', 'escanaba': 'America/Chicago',
+})
+_region_add('nd', None, ['north dakota'], split=True, cities={
+    'fargo': 'America/Chicago', 'bismarck': 'America/Chicago',
+    'grand forks': 'America/Chicago', 'minot': 'America/Chicago',
+    'dickinson': 'America/Chicago', 'williston': 'America/Chicago',
+    'bowman': 'America/Denver', 'hettinger': 'America/Denver',
+})
+_region_add('ne', None, ['nebraska'], split=True, cities={
+    'omaha': 'America/Chicago', 'lincoln': 'America/Chicago',
+    'grand island': 'America/Chicago', 'kearney': 'America/Chicago',
+    'scottsbluff': 'America/Denver', 'gering': 'America/Denver',
+    'alliance': 'America/Denver', 'chadron': 'America/Denver',
+    'sidney': 'America/Denver',
+})
+_region_add('or', None, ['oregon'], split=True, cities={
+    'portland': 'America/Los_Angeles', 'eugene': 'America/Los_Angeles',
+    'salem': 'America/Los_Angeles', 'bend': 'America/Los_Angeles',
+    'medford': 'America/Los_Angeles', 'corvallis': 'America/Los_Angeles',
+    'ontario': 'America/Boise', 'vale': 'America/Boise', 'nyssa': 'America/Boise',
+})
+_region_add('sd', None, ['south dakota'], split=True, cities={
+    'sioux falls': 'America/Chicago', 'aberdeen': 'America/Chicago',
+    'watertown': 'America/Chicago', 'brookings': 'America/Chicago',
+    'mitchell': 'America/Chicago', 'yankton': 'America/Chicago',
+    'vermillion': 'America/Chicago', 'pierre': 'America/Chicago',
+    'huron': 'America/Chicago', 'brandon': 'America/Chicago',
+    'rapid city': 'America/Denver', 'spearfish': 'America/Denver',
+    'deadwood': 'America/Denver', 'sturgis': 'America/Denver',
+    'custer': 'America/Denver', 'hot springs': 'America/Denver',
+    'belle fourche': 'America/Denver', 'lead': 'America/Denver',
+    'box elder': 'America/Denver', 'summerset': 'America/Denver',
+    'hill city': 'America/Denver', 'keystone': 'America/Denver',
+    'wall': 'America/Denver',
+})
+_region_add('tn', None, ['tennessee'], split=True, cities={
+    'nashville': 'America/Chicago', 'memphis': 'America/Chicago',
+    'murfreesboro': 'America/Chicago', 'clarksville': 'America/Chicago',
+    'jackson': 'America/Chicago', 'franklin': 'America/Chicago',
+    'knoxville': 'America/New_York', 'chattanooga': 'America/New_York',
+    'bristol': 'America/New_York', 'johnson city': 'America/New_York',
+})
+_region_add('tx', None, ['texas'], split=True, cities={
+    'houston': 'America/Chicago', 'dallas': 'America/Chicago',
+    'austin': 'America/Chicago', 'san antonio': 'America/Chicago',
+    'fort worth': 'America/Chicago', 'el paso': 'America/Denver',
+    'van horn': 'America/Denver',
+})
+_region_add('ab', 'America/Edmonton', ['alberta'])
+_region_add('bc', 'America/Vancouver', ['british columbia'])
+_region_add('mb', 'America/Winnipeg', ['manitoba'])
+_region_add('nb', 'America/Moncton', ['new brunswick'])
+_region_add('nl', 'America/St_Johns', ['newfoundland', 'labrador', 'newfoundland and labrador'])
+_region_add('ns', 'America/Halifax', ['nova scotia'])
+_region_add('nt', 'America/Yellowknife', ['northwest territories'])
+_region_add('nu', 'America/Iqaluit', ['nunavut'])
+_region_add('on', 'America/Toronto', ['ontario'])
+_region_add('pe', 'America/Halifax', ['prince edward island', 'pei'])
+_region_add('qc', 'America/Toronto', ['quebec'])
+_region_add('sk', 'America/Regina', ['saskatchewan'])
+_region_add('yt', 'America/Whitehorse', ['yukon', 'yukon territory'])
+
+_GEOCODE_UA = 'ibot-plugins-glitchy/1.0 (https://github.com/lord3nd3r/ibot-plugins)'
+_GEOCODE_ZONE_CACHE = {}
+_COORDS_ZONE_CACHE = {}
 _IANA_LOWER = None
 _CLOCK_SUN_RE = re.compile(
     r'\b(?:sun\s*rise|sun\s*set|sunrise|sunset|dawn|dusk|golden\s+hour|first\s+light|last\s+light)\b',
@@ -606,6 +788,190 @@ def _normalize_place(text):
     return text
 
 
+def _split_city_region(key):
+    """('city', canon) for 'rapid city sd' / 'sioux falls, south dakota', or None."""
+    words = key.split()
+    if not words:
+        return None
+    for n in (3, 2, 1):
+        if len(words) < n:
+            continue
+        region = ' '.join(words[-n:])
+        canon = _REGION_CANON.get(region)
+        if not canon:
+            continue
+        city = ' '.join(words[:-n])
+        return city, canon
+    return None
+
+
+def _lookup_city_region(key):
+    """('zone', iana) or ('ambiguous', hint) for a US/Canadian city + region."""
+    parts = _split_city_region(key)
+    if not parts:
+        return None
+    city, canon = parts
+    if city:
+        hit = _REGION_CITIES.get((canon, city))
+        if hit:
+            return ('zone', hit)
+        if canon not in _REGION_SPLIT and canon in _REGION_ZONE:
+            return ('zone', _REGION_ZONE[canon])
+        return None
+    if canon in _REGION_SPLIT:
+        return ('ambiguous', 'that state or province is split across time zones — name a city')
+    zone = _REGION_ZONE.get(canon)
+    if zone:
+        return ('zone', zone)
+    return None
+
+
+def _coords_to_zone(lat, lon):
+    """IANA zone for a latitude/longitude, or None. No new packages required.
+
+    Uses timezonefinder when it is already installed; otherwise Open-Meteo.
+    """
+    try:
+        lat = float(lat)
+        lon = float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    key = (round(lat, 3), round(lon, 3))
+    if key in _COORDS_ZONE_CACHE:
+        return _COORDS_ZONE_CACHE[key]
+    zone = None
+    try:
+        from timezonefinder import TimezoneFinder
+        finder = getattr(_coords_to_zone, '_tf', None)
+        if finder is None:
+            finder = TimezoneFinder()
+            _coords_to_zone._tf = finder
+        zone = finder.timezone_at(lat=lat, lng=lon) or finder.closest_timezone_at(lat=lat, lng=lon)
+    except Exception:
+        zone = None
+    if not zone:
+        try:
+            r = requests.get(
+                'https://api.open-meteo.com/v1/forecast',
+                params={'latitude': lat, 'longitude': lon, 'current': 'weather_code'},
+                headers={'User-Agent': _GEOCODE_UA},
+                timeout=3,
+            )
+            data = r.json() if r.ok else {}
+            zone = data.get('timezone')
+        except Exception:
+            zone = None
+    if zone and _canonical_zone(zone):
+        zone = _canonical_zone(zone)
+        _COORDS_ZONE_CACHE[key] = zone
+        return zone
+    return None
+
+
+def _geocode_place_zone(place):
+    """Resolve an arbitrary place name to an IANA zone, or None.
+
+    Prefers Open-Meteo geocoding (it returns a timezone). Falls back to the
+    same Nominatim endpoint weather.py uses, then lat/lon -> zone.
+    """
+    q = ' '.join(str(place or '').strip().split())
+    if not q or len(q) > 80:
+        return None
+    cache_key = q.lower()
+    if cache_key in _GEOCODE_ZONE_CACHE:
+        return _GEOCODE_ZONE_CACHE[cache_key]
+    zone = None
+    admin = None
+    parts = _split_city_region(_normalize_place(q))
+    if parts:
+        admin = parts[1]
+    try:
+        r = requests.get(
+            'https://geocoding-api.open-meteo.com/v1/search',
+            params={'name': q, 'count': 5, 'language': 'en', 'format': 'json'},
+            headers={'User-Agent': _GEOCODE_UA},
+            timeout=3,
+        )
+        results = (r.json() or {}).get('results') or [] if r.ok else []
+        picked = None
+        if admin:
+            for item in results:
+                a1 = _normalize_place(item.get('admin1') or '')
+                if _REGION_CANON.get(a1) == admin or a1 == admin:
+                    picked = item
+                    break
+        if picked is None and results:
+            picked = results[0]
+        if picked:
+            zone = picked.get('timezone') or _coords_to_zone(
+                picked.get('latitude'), picked.get('longitude'))
+    except Exception:
+        zone = None
+    if not zone:
+        try:
+            r = requests.get(
+                'https://nominatim.openstreetmap.org/search',
+                params={'q': q, 'format': 'json', 'limit': 1},
+                headers={'User-Agent': _GEOCODE_UA},
+                timeout=3,
+            )
+            data = r.json() if r.ok else []
+            if data:
+                zone = _coords_to_zone(data[0].get('lat'), data[0].get('lon'))
+        except Exception:
+            zone = None
+    if zone and _canonical_zone(zone):
+        zone = _canonical_zone(zone)
+        _GEOCODE_ZONE_CACHE[cache_key] = zone
+        return zone
+    _GEOCODE_ZONE_CACHE[cache_key] = None
+    return None
+
+
+def _weather_locations_map(bot):
+    """Saved $register_location records, or {} if weather is not available."""
+    locs = None
+    try:
+        mod = sys.modules.get('weather')
+        if mod is not None:
+            cand = getattr(mod, 'user_locations', None)
+            if isinstance(cand, dict) and cand:
+                locs = cand
+    except Exception:
+        locs = None
+    if not locs:
+        try:
+            db = getattr(bot, 'db', None)
+            if db is not None:
+                cand = db.get_plugin_value('weather', 'locations', {})
+                if isinstance(cand, dict):
+                    locs = cand
+        except Exception:
+            locs = None
+    return locs or {}
+
+
+def _weather_location_zone(bot, nick):
+    loc = _weather_locations_map(bot).get(str(nick or '').lower())
+    if not isinstance(loc, dict):
+        return None
+    return _coords_to_zone(loc.get('lat'), loc.get('lon'))
+
+
+def _home_zone_help(bot):
+    prefix = '$'
+    try:
+        prefix = _cmd_display_prefix(bot) or '$'
+    except Exception:
+        prefix = '$'
+    return (
+        "I don't know your timezone. Tell me, like \"I'm in MST\" or "
+        f"\"my timezone is mountain\", or {prefix}register_location <city>."
+    )
+
+
 def _lookup_city_country(key):
     """Match 'tokyo japan' / 'new york usa'. None if it is not city + country.
 
@@ -639,9 +1005,12 @@ def _lookup_place(raw):
         return ('zone', zone)
     qualified = _lookup_city_country(key)
     if qualified == 'mismatch':
-        return None
+        return ('mismatch', key)
     if qualified:
         return qualified
+    regional = _lookup_city_region(key)
+    if regional:
+        return regional
     iana = _canonical_zone(key)
     if iana:
         return ('zone', iana)
@@ -685,6 +1054,8 @@ def _clock_query(text):
         hit = _lookup_place(place)
         if hit is None:
             return ('unknown', _normalize_place(place)[:40])
+        if hit[0] == 'mismatch':
+            return ('mismatch', hit[1][:40])
         return hit
     follow = _CLOCK_FOLLOW_RE.match(text) or _CLOCK_ABOUT_RE.match(text)
     if not follow:
@@ -725,7 +1096,7 @@ def _answer_local_clock(bot, trigger, user_message, now_utc=None):
     query = _clock_query(user_message)
     if query is None:
         return False
-    kind, payload = query
+    kind, payload = query[0], query[1]
     if now_utc is None:
         now_utc = datetime.datetime.now(datetime.timezone.utc)
     if now_utc.tzinfo is None:
@@ -750,31 +1121,53 @@ def _answer_local_clock(bot, trigger, user_message, now_utc=None):
             _speaker_key(trigger), getattr(trigger, 'sender', ''),
         )
         return True
+    text = None
+    zone = None
     if kind == 'ambiguous':
         text = f"That name is ambiguous ({payload}). Name a city."
         zone = 'ambiguous'
-    elif kind == 'unknown':
+    elif kind in ('unknown', 'mismatch'):
         shown = payload or 'that place'
-        text = (
-            f"I don't know the timezone for {shown}. "
-            "Name a city, or an IANA zone like Australia/Sydney."
-        )
-        zone = 'unknown'
-    else:
-        if kind == 'home':
-            zone = prefs.get('tz_iana') or 'UTC'
+        geo = None
+        if kind == 'unknown':
             try:
-                ZoneInfo(zone)
+                geo = _geocode_place_zone(shown)
             except Exception:
-                zone = 'UTC'
+                geo = None
+        if geo:
+            kind = 'zone'
+            payload = geo
+        else:
+            text = (
+                f"I don't know the timezone for {shown}. "
+                "Name a city, or an IANA zone like Australia/Sydney."
+            )
+            zone = 'unknown'
+    if text is None:
+        if kind == 'home':
+            zone = (prefs.get('tz_iana') or '').strip() or None
+            if zone:
+                try:
+                    ZoneInfo(zone)
+                except Exception:
+                    zone = None
+            if not zone:
+                try:
+                    zone = _weather_location_zone(bot, trigger.nick)
+                except Exception:
+                    zone = None
+            if not zone:
+                text = _home_zone_help(bot)
+                zone = 'unset'
         else:
             zone = payload
-        try:
-            text = _format_clock_in_zone(now_utc, zone, hour12)
-        except Exception:
-            _log(bot).info('local clock failed for zone %s', zone)
-            text = "I couldn't read that timezone. Name a city."
-            zone = 'invalid'
+        if text is None:
+            try:
+                text = _format_clock_in_zone(now_utc, zone, hour12)
+            except Exception:
+                _log(bot).info('local clock failed for zone %s', zone)
+                text = "I couldn't read that timezone. Name a city."
+                zone = 'invalid'
     _log(bot).info(
         'local clock for %s in %s zone=%s',
         _speaker_key(trigger), getattr(trigger, 'sender', ''), zone,
