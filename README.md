@@ -179,6 +179,7 @@ Click a name for the full command list and notes. [`commands.md`](commands.md) i
 | **tableflip** | Four-step table flip animation (`$flip`) | [docs/tableflip.md](docs/tableflip.md) |
 | **fix** | Sed-style typo correction (`s/find/replace/`) | [docs/fix.md](docs/fix.md) |
 | **cat** | Prints a random unicode cat (`$cat`) | [docs/cat.md](docs/cat.md) |
+| **power** | Each chatter can save up to two canon superpowers that glitchy remembers (`$power`, `$power list`, `$power help`, `$power on`/`off` per channel, off by default) | [docs/power.md](docs/power.md) |
 | **commands** | `$help` / `$commands` / `$cmds` link to the command reference and `#glitchy` | [docs/commands.md](docs/commands.md) |
 
 ## 🔧 Configuring plugins

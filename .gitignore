@@ -14,3 +14,4 @@ _update_readme.py
 grok_api_last_response.json
 *.BACKUP
 godmode_nicks.json
+powers.json

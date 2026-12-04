@@ -3,6 +3,7 @@ unhinged was on are left out of normal-mode context (per-user history, channel l
 reviews, chime-ins, PM directives, in-flight replies)."""
 
 import datetime
+import tempfile
 import logging
 import os
 import sqlite3
@@ -291,9 +292,9 @@ def _focus_bot(name, unhinged):
     return b
 
 
-def _task_for(b, text, nick='suits'):
+def _task_for(b, text, nick='suits', ctcp=None):
     tr = SimpleNamespace(nick=nick, sender='#cy', group=lambda n=0: text, groups=lambda: (text,), tags={},
-                         account=None, hostmask=f'{nick}!u@h', host='h', user='u', ctcp=None, is_privmsg=False,
+                         account=None, hostmask=f'{nick}!u@h', host='h', user='u', ctcp=ctcp, is_privmsg=False,
                          admin=False, owner=False, plain=text, args=['#cy', text], event='PRIVMSG', raw='',
                          match=None, time=datetime.datetime.now(datetime.timezone.utc), urls=())
     while not ai.API_TASK_QUEUE.empty(): ai.API_TASK_QUEUE.get_nowait()
@@ -314,7 +315,7 @@ def test_handle_alive_dead_questions_search_and_carry_fact_guard(unhinged):
         task = _task_for(b, line, nick='asker%d' % i)
         assert task['search_mode'] is True, line
         blob = repr(task['messages'])
-        assert 'never agree with a loaded or leading claim' in blob
+        assert 'never agree with a loaded or leading claim' in blob.lower()
         assert ('UNHINGED MODE:' in blob) is unhinged
         if unhinged:
             assert 'never confirm a loaded claim about a real person' in blob
@@ -377,6 +378,113 @@ def test_handle_does_not_reanswer_hidden_unhinged_question():
     assert 'excuse artists dodging blame' in blob
     assert 'UNHINGED MODE:' not in blob
     assert 'Questions from that period were already answered' in blob
-    assert 'never agree with a loaded or leading claim' in blob
+    assert 'never agree with a loaded or leading claim' in blob.lower()
     focus = [m['content'] for m in msgs if m['role'] == 'system' and 'The next user message is from End3r' in m['content']]
     assert focus and 'already answered' in focus[-1] and 'do not answer them again' in focus[-1]
+
+
+@pytest.mark.parametrize('unhinged', [False, True])
+def test_handle_goofy_action_and_banter_play_along(unhinged):
+    """2026-12-03 #Cyberspace: fart /me's got shrugs/stands firm; 'my beef is Strong' got 'your source is all talk'."""
+    b = _focus_bot('banter%d' % unhinged, unhinged)
+    task = _task_for(b, 'farts on glitchy', nick='End3r', ctcp='ACTION')
+    assert task['is_action'] is True
+    assert task['search_mode'] is False
+    blob = repr(task['messages'])
+    assert 'Yes-and it' in blob
+    assert 'short deadpan reaction' not in blob
+    assert 'shrugging it off' in blob
+    assert 'PLAY ALONG' in blob
+    assert 'yes-and it' in blob
+    assert 'Do NOT apply this rule to jokes, bits, roleplay' in blob
+    assert 'talk about a "source"' in blob
+    assert ('UNHINGED MODE:' in blob) is unhinged
+    if unhinged:
+        assert 'yes-and them' in blob
+        assert 'Jokes and bits about you or the room are not news' in blob
+        assert 'never confirm a loaded claim about a real person' in blob
+    for i, line in enumerate((
+        'glitchy you would be dead',
+        'glitchy naw nigga, my beef is Strong!',
+        'glitchy you are no fun',
+    )):
+        task = _task_for(b, line, nick='End3r%d' % i)
+        assert task['search_mode'] is False, line
+        assert task['is_action'] is False
+        blob = repr(task['messages'])
+        assert 'PLAY ALONG' in blob, line
+        assert 'Do NOT apply this rule to jokes, bits, roleplay' in blob
+        assert ('UNHINGED MODE:' in blob) is unhinged
+
+
+@pytest.mark.parametrize('unhinged', [False, True])
+def test_handle_includes_canon_powers_for_speaker_and_named(unhinged):
+    """Powers for the speaker and nicks named in the line belong in the prompt; others do not."""
+    pw = ai._load_power_module()
+    assert pw is not None
+    td = tempfile.TemporaryDirectory()
+    pw.reset_for_tests()
+    try:
+        b = _focus_bot('pwr%d' % unhinged, unhinged)
+        b.config.core.homedir = td.name
+        pw.load(b)
+        assert pw.set_channel_enabled(b, '#cy', True)
+        assert pw.add_power(b, 'End3r', 'cast fireball', account='end3r')[0] == 'ok'
+        assert pw.add_power(b, 'End3r', 'super fart', account='end3r')[0] == 'ok'
+        assert pw.add_power(b, 'Golden1', 'laser eyes')[0] == 'ok'
+        assert pw.add_power(b, 'Weasel', 'time stop')[0] == 'ok'
+        now = time.time()
+        b.memory['grok_channel_log']['#cy'] = deque([
+            ('Golden1', 'hey', now - 10),
+            ('Weasel', 'yo', now - 5),
+        ], maxlen=300)
+        def power_note(task):
+            notes = [m['content'] for m in task['messages']
+                     if m.get('role') == 'system' and 'CANON POWERS:' in m.get('content', '')]
+            assert notes, ('missing canon powers note', task['messages'])
+            return notes[-1]
+        task = _task_for(b, 'glitchy i cast fireball at Golden1', nick='End3r')
+        note = power_note(task)
+        assert 'matches either power' in note
+        assert 'End3r: cast fireball; super fart' in note
+        assert 'Golden1: laser eyes' in note
+        assert 'Weasel' not in note and 'time stop' not in note
+        assert 'Plain chat that is not claiming a power is unaffected' in note
+        blob = repr(task['messages'])
+        assert ('UNHINGED MODE:' in blob) is unhinged
+        # /me action also carries the caster and the target
+        task = _task_for(b, 'casts fireball at Golden1 and glitchy', nick='SoulCareer', ctcp='ACTION')
+        assert task['is_action'] is True
+        note = power_note(task)
+        assert 'SoulCareer: (none)' in note
+        assert 'Golden1: laser eyes' in note
+        assert 'Weasel' not in note
+        # a line that does not name Golden1 still has the speaker, not bystanders
+        task = _task_for(b, 'glitchy hey there', nick='Talker0')
+        note = power_note(task)
+        assert 'Talker0: (none)' in note
+        assert 'Golden1' not in note
+        assert 'Weasel' not in note
+    finally:
+        pw.reset_for_tests()
+        td.cleanup()
+
+
+def test_handle_omits_canon_powers_when_channel_off():
+    pw = ai._load_power_module()
+    assert pw is not None
+    td = tempfile.TemporaryDirectory()
+    pw.reset_for_tests()
+    try:
+        b = _focus_bot('pwroff', False)
+        b.config.core.homedir = td.name
+        pw.load(b)
+        assert pw.add_power(b, 'End3r', 'cast fireball')[0] == 'ok'
+        assert pw.channel_enabled(b, '#cy') is False
+        task = _task_for(b, 'glitchy i cast fireball at Golden1', nick='End3r')
+        notes = [m.get('content', '') for m in task['messages']
+                 if m.get('role') == 'system' and 'CANON POWERS:' in m.get('content', '')]
+        assert notes == []
+    finally:
+        pw.reset_for_tests()
+        td.cleanup()

@@ -48,6 +48,7 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 | [👁️ Seen](docs/seen.md) | Report when a user was last seen in the channel |
 | [🌲 Hunting Game](docs/hunt.md) | Wildlife hunting game with guns, permits, ammo, and steady aim mechanics |
 | [ᓚᘏᗢ Cat](docs/cat.md) | Print a random unicode cat (`$cat`) |
+| [⚡ Powers](docs/power.md) | Each chatter can save up to two canon superpowers; glitchy remembers them (`$power`, `$power list`, `$power help`, `$power on`/`off` per channel, off by default) |
 | [📋 Help Link](docs/commands.md) | `$help` / `$commands` / `$cmds` link to this page and the `#glitchy` support channel |
 
 ---

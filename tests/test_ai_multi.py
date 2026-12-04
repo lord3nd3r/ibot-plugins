@@ -1057,6 +1057,9 @@ def test_factcheck_questions_turn_on_search(ai, line):
     'roast Vaggi nickname and her jokes', 'fuck you glitchy', 'roast him to death', 'lol nice shot',
     'how are you', 'tell me a joke', 'give radqwerty a slice of turkey', 'i killed it at work',
     'you are dead to me', 'you look dead inside lol', '$hunt', '$bet 100', '',
+    'glitchy you would be dead', 'glitchy naw nigga, my beef is Strong!', 'glitchy you are no fun',
+    'farts on glitchy', 'eats some beans then farts on glitchy again',
+    'eats 12 hard boiled eggs, then farts on glitchy',
 ])
 def test_factcheck_leaves_plain_chat_alone(ai, line):
     assert ai._factcheck_search_needed(line) is False
@@ -1064,13 +1067,24 @@ def test_factcheck_leaves_plain_chat_alone(ai, line):
 
 def test_fact_guard_rule_text(ai):
     g = ai._FACT_GUARD
-    assert 'never agree with a loaded or leading claim' in g
+    assert 'never agree with a loaded or leading claim' in g.lower()
     assert 'trust them over the user' in g
     assert "not sure" in g
-    # Unhinged mode carries the rule too, and is still unhinged.
-    assert 'never confirm a loaded claim about a real person' in ai._UNHINGED_PROMPT
-    assert 'savage, foul-mouthed' in ai._UNHINGED_PROMPT
-    assert 'no sexual content involving minors' in ai._UNHINGED_PROMPT
+    assert 'Do NOT apply this rule to jokes, bits, roleplay' in g
+    assert 'talk about a "source"' in g
+    # Unhinged mode carries the rule too, and is still unhinged — plus play-along for bits.
+    u = ai._UNHINGED_PROMPT
+    assert 'never confirm a loaded claim about a real person' in u
+    assert 'savage, foul-mouthed' in u
+    assert 'no sexual content involving minors' in u
+    assert 'yes-and them' in u
+    assert 'Jokes and bits about you or the room are not news' in u
+    b = ai._BANTER_GUIDE
+    assert 'yes-and it' in b
+    assert 'React theatrically' in b
+    assert 'ACTION' in b
+    assert 'One or two short IRC lines' in b
+    assert 'does not override facts about real people' in b
 
 
 def test_hidden_unhinged_reply_is_stubbed_and_drops_prior_user_turn(ai):
@@ -1085,3 +1099,43 @@ def test_hidden_unhinged_reply_is_stubbed_and_drops_prior_user_turn(ai):
     assert ai._context_line_text('End3r', 'how do u call people', 150.0, 'glitchy', hidden) == 'how do u call people'
     assert ai._context_line_text('glitchy', 'excuse artists', 250.0, 'glitchy', hidden) == 'excuse artists'
     assert 'already answered' in ai._UNHINGED_OFF_NOTE
+
+
+def test_non_moo_action_playful_fallbacks(ai):
+    """2026-12-03 #Cyberspace: /me farts got canned deadpan ('shrugs it off' / 'stands firm')."""
+    fart_opts = {
+        'gags and fans the air dramatically',
+        'stages a tiny death, then sits back up',
+        'staggers back waving it off, then retaliates',
+    }
+    default_opts = {
+        'plays along with a theatrical stagger',
+        'does a double take and stays in the bit',
+        'hams it up for a second',
+    }
+    seen = set()
+    for _ in range(40):
+        seen.add(ai._non_moo_action('farts on glitchy'))
+    assert seen == fart_opts
+    for line in (
+        'eats some beans then farts on glitchy again',
+        'eats 12 hard boiled eggs, then farts on glitchy',
+        'toots at glitchy',
+    ):
+        assert ai._non_moo_action(line) in fart_opts
+    seen_default = set()
+    for _ in range(40):
+        r = ai._non_moo_action('does a little dance')
+        assert r in default_opts
+        assert r != 'shrugs it off'
+        seen_default.add(r)
+    assert seen_default == default_opts
+    assert ai._non_moo_action('pets glitchy') in ('leans into it', 'tolerates the attention', 'nudges back')
+    assert ai._non_moo_action('hits glitchy') in (
+        'flinches then grins', 'ducks and pops back up', 'staggers and plays it up',
+    )
+
+
+def test_default_system_prompt_plays_along(ai):
+    prompt = ai.AiMultiSection.system_prompt.default
+    assert 'play along and escalate it instead of shutting the joke down' in prompt

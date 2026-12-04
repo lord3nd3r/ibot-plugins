@@ -1,0 +1,474 @@
+"""Tests for canon superpowers in power.py (no Sopel required)."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import power as pw  # noqa: E402
+
+
+class FakeUser:
+    def __init__(self, nick, account=None):
+        self.nick = nick
+        self.account = account
+
+
+class FakeChannel:
+    def __init__(self, users):
+        self.users = users
+
+
+class FakeBot:
+    def __init__(self, homedir, owner='End3r', admins=None):
+        self.nick = 'glitchy'
+        self.memory = {}
+        self.users = {}
+        self.channels = {}
+        self.config = SimpleNamespace(
+            core=SimpleNamespace(
+                homedir=homedir,
+                prefix=r'\$',
+                owner=owner,
+                admins=list(admins or []),
+            )
+        )
+        self.replies = []
+        self.said = []  # (text, dest) — dest is None for channel, nick for PM
+
+    def reply(self, text):
+        self.replies.append(text)
+
+    def say(self, text, dest=None):
+        self.said.append((text, dest))
+
+
+def trig(nick, arg='', account=None, admin=False, owner=False, sender='#cy', is_privmsg=None):
+    def group(n=0):
+        if n == 2:
+            return arg or None
+        return arg
+    if is_privmsg is None:
+        is_privmsg = not str(sender).startswith('#')
+    return SimpleNamespace(
+        nick=nick, account=account, admin=admin, owner=owner,
+        sender=sender, group=group, is_relayed=False, is_privmsg=is_privmsg,
+    )
+
+
+class PowerLibTests(unittest.TestCase):
+    def setUp(self):
+        pw.reset_for_tests()
+        self.td = tempfile.TemporaryDirectory()
+        self.homedir = self.td.name
+        self.bot = FakeBot(self.homedir)
+
+    def tearDown(self):
+        pw.reset_for_tests()
+        self.td.cleanup()
+
+    def test_sanitize_strips_codes_and_collapses_space(self):
+        self.assertEqual(pw.sanitize_power('  \x02cast\x0f   fireball  '), 'cast fireball')
+        self.assertEqual(pw.normalize_key('\x03End3r'), 'end3r')
+
+    def test_add_up_to_two_and_reject_third(self):
+        st, text = pw.add_power(self.bot, 'End3r', 'cast fireball')
+        self.assertEqual((st, text), ('ok', 'cast fireball'))
+        st, text = pw.add_power(self.bot, 'End3r', 'laser eyes')
+        self.assertEqual((st, text), ('ok', 'laser eyes'))
+        st, cur = pw.add_power(self.bot, 'End3r', 'invisibility')
+        self.assertEqual(st, 'full')
+        self.assertEqual(cur, ['cast fireball', 'laser eyes'])
+        self.assertEqual(pw.get_powers(self.bot, 'end3r'), ['cast fireball', 'laser eyes'])
+
+    def test_rejects_empty_too_long_and_duplicate(self):
+        self.assertEqual(pw.add_power(self.bot, 'End3r', '   \x02  ')[0], 'bad')
+        self.assertEqual(pw.add_power(self.bot, 'End3r', 'x' * 61)[0], 'bad')
+        pw.add_power(self.bot, 'End3r', 'cast fireball')
+        st, text = pw.add_power(self.bot, 'End3r', '  CAST FIREBALL  ')
+        self.assertEqual((st, text), ('dup', 'CAST FIREBALL'))
+
+    def test_persists_list_to_json_and_survives_reload(self):
+        pw.add_power(self.bot, 'SoulCareer', 'cast fireball', account='soulcareer')
+        pw.add_power(self.bot, 'SoulCareer', 'invisibility', account='soulcareer')
+        path = os.path.join(self.homedir, pw.JSON_NAME)
+        self.assertTrue(os.path.isfile(path))
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+        entry = data['powers']['account:soulcareer']
+        self.assertEqual(entry['powers'], ['cast fireball', 'invisibility'])
+        pw.reset_for_tests()
+        fresh = FakeBot(self.homedir)
+        pw.load(fresh)
+        self.assertEqual(pw.get_powers(fresh, 'SoulCareer', account='soulcareer'),
+                         ['cast fireball', 'invisibility'])
+        # lookup by stored display/nick without passing account
+        self.assertEqual(pw.get_powers(fresh, 'SoulCareer'),
+                         ['cast fireball', 'invisibility'])
+
+    def test_account_key_preferred_and_migrates_nick_key(self):
+        pw.add_power(self.bot, 'Jay', 'super punch')
+        self.assertIn('nick:jay', pw._ensure(self.bot)['powers'])
+        pw.add_power(self.bot, 'Jay', 'laser eyes', account='jayacct')
+        keys = list(pw._ensure(self.bot)['powers'])
+        self.assertIn('account:jayacct', keys)
+        self.assertNotIn('nick:jay', keys)
+        self.assertEqual(pw.get_powers(self.bot, 'Jay', account='jayacct'),
+                         ['super punch', 'laser eyes'])
+
+    def test_remove_by_number_desc_and_ambiguous(self):
+        pw.add_power(self.bot, 'End3r', 'cast fireball')
+        pw.add_power(self.bot, 'End3r', 'cast lightning')
+        st, text = pw.remove_power(self.bot, 'End3r', '1')
+        self.assertEqual((st, text), ('ok', 'cast fireball'))
+        self.assertEqual(pw.get_powers(self.bot, 'End3r'), ['cast lightning'])
+        pw.add_power(self.bot, 'End3r', 'cast fireball')
+        st, text = pw.remove_power(self.bot, 'End3r', 'FIREBALL')
+        self.assertEqual(st, 'ok')
+        self.assertEqual(text.casefold(), 'cast fireball')
+        pw.add_power(self.bot, 'End3r', 'cast fireball')
+        st, matches = pw.remove_power(self.bot, 'End3r', 'cast')
+        self.assertEqual(st, 'ambiguous')
+        self.assertEqual(len(matches), 2)
+        self.assertEqual(pw.remove_power(self.bot, 'End3r', 'nope')[0], 'gone')
+        self.assertEqual(pw.remove_power(self.bot, 'Nobody', '1')[0], 'missing')
+
+    def test_clear_powers(self):
+        pw.add_power(self.bot, 'End3r', 'a')
+        pw.add_power(self.bot, 'End3r', 'b')
+        self.assertEqual(pw.clear_powers(self.bot, 'End3r'), 2)
+        self.assertEqual(pw.get_powers(self.bot, 'End3r'), [])
+        self.assertEqual(pw.clear_powers(self.bot, 'End3r'), 0)
+
+    def test_collect_subjects_only_speaker_and_named(self):
+        pw.add_power(self.bot, 'Weasel', 'time stop')
+        pw.add_power(self.bot, 'Golden1', 'laser eyes')
+        self.bot.users = {
+            'End3r': FakeUser('End3r'),
+            'Golden1': FakeUser('Golden1'),
+            'Weasel': FakeUser('Weasel'),
+            'glitchy': FakeUser('glitchy'),
+        }
+        tr = trig('End3r')
+        subjects = pw.collect_subjects(
+            self.bot, tr, 'i cast fireball at Golden1', 'End3r', 'glitchy',
+        )
+        self.assertEqual(subjects[0], 'End3r')
+        self.assertIn('Golden1', subjects)
+        self.assertNotIn('Weasel', subjects)
+        self.assertNotIn('glitchy', subjects)
+        # /me form with the actor in the text too
+        subjects = pw.collect_subjects(
+            self.bot, trig('SoulCareer'),
+            '* SoulCareer casts fireball at Golden1',
+            'SoulCareer', 'glitchy',
+        )
+        self.assertEqual(subjects[0], 'SoulCareer')
+        self.assertIn('Golden1', subjects)
+
+    def test_prompt_note_lists_either_power_and_skips_unmentioned(self):
+        pw.set_channel_enabled(self.bot, '#cy', True)
+        pw.add_power(self.bot, 'End3r', 'cast fireball', account='end3r')
+        pw.add_power(self.bot, 'End3r', 'super fart', account='end3r')
+        pw.add_power(self.bot, 'Golden1', 'laser eyes')
+        pw.add_power(self.bot, 'Weasel', 'time stop')
+        self.bot.users = {
+            'End3r': FakeUser('End3r', account='end3r'),
+            'Golden1': FakeUser('Golden1'),
+            'Weasel': FakeUser('Weasel'),
+        }
+        note = pw.prompt_note(
+            self.bot, trig('End3r', account='end3r'),
+            'i cast fireball at Golden1', 'End3r', 'glitchy',
+        )
+        self.assertIn('up to two saved superpowers', note)
+        self.assertIn('matches either power', note)
+        self.assertIn('$power add', note)
+        self.assertIn('Plain chat that is not claiming a power is unaffected', note)
+        self.assertIn('End3r: cast fireball; super fart', note)
+        self.assertIn('Golden1: laser eyes', note)
+        self.assertNotIn('Weasel', note)
+        self.assertNotIn('time stop', note)
+        # no saved power
+        note2 = pw.prompt_note(
+            self.bot, trig('NewGuy'), 'casts fireball at glitchy', 'NewGuy', 'glitchy',
+        )
+        self.assertIn('NewGuy: (none)', note2)
+        self.assertNotIn('End3r:', note2)
+        pw.set_channel_enabled(self.bot, '#cy', False)
+        self.assertEqual(
+            pw.prompt_note(self.bot, trig('End3r', account='end3r'),
+                           'i cast fireball at Golden1', 'End3r', 'glitchy'),
+            '',
+        )
+
+
+class PowerCommandTests(unittest.TestCase):
+    def setUp(self):
+        pw.reset_for_tests()
+        self.td = tempfile.TemporaryDirectory()
+        self.homedir = self.td.name
+        self.bot = FakeBot(self.homedir)
+        pw.set_channel_enabled(self.bot, '#cy', True)
+
+    def tearDown(self):
+        pw.reset_for_tests()
+        self.td.cleanup()
+
+    def run_cmd(self, nick, arg='', account=None, admin=False, owner=False, sender='#cy'):
+        self.bot.replies = []
+        self.bot.said = []
+        pw.cmd_power(self.bot, trig(nick, arg, account=account, admin=admin, owner=owner, sender=sender))
+        return self.bot.replies
+
+    def test_show_empty_then_add_and_show(self):
+        msgs = self.run_cmd('End3r', '')
+        self.assertTrue(msgs and '$power add' in msgs[0] and "don't have" in msgs[0].lower())
+        msgs = self.run_cmd('End3r', 'add cast fireball')
+        self.assertEqual(msgs, ['Added canon power 1/2: cast fireball'])
+        msgs = self.run_cmd('End3r', 'add laser eyes')
+        self.assertEqual(msgs, ['Added canon power 2/2: laser eyes'])
+        msgs = self.run_cmd('End3r', '')
+        self.assertTrue(msgs[0].startswith('Your canon powers:'))
+        self.assertIn('1. cast fireball', msgs[0])
+        self.assertIn('2. laser eyes', msgs[0])
+
+    def test_third_add_explains_max_and_how_to_remove(self):
+        self.run_cmd('End3r', 'add one')
+        self.run_cmd('End3r', 'add two')
+        msgs = self.run_cmd('End3r', 'add three')
+        self.assertEqual(len(msgs), 1)
+        self.assertIn('already have 2 powers', msgs[0])
+        self.assertIn('$power remove <n|description>', msgs[0])
+        self.assertIn('1. one', msgs[0])
+        self.assertIn('2. two', msgs[0])
+        # still only two stored
+        self.assertEqual(pw.get_powers(self.bot, 'End3r'), ['one', 'two'])
+
+    def test_show_other_and_single_token_is_lookup(self):
+        self.run_cmd('Golden1', 'add laser eyes')
+        msgs = self.run_cmd('End3r', 'Golden1')
+        self.assertIn("Golden1's canon power", msgs[0])
+        self.assertIn('laser eyes', msgs[0])
+        msgs = self.run_cmd('End3r', 'show Golden1')
+        self.assertIn('laser eyes', msgs[0])
+        msgs = self.run_cmd('End3r', 'Nobody')
+        self.assertIn('No one named Nobody has powers', msgs[0])
+        self.assertIn('$power add Nobody', msgs[0])
+
+    def test_multiword_without_verb_hints_add(self):
+        msgs = self.run_cmd('End3r', 'cast fireball at will')
+        self.assertIn('$power add <description>', msgs[0])
+        self.assertEqual(pw.get_powers(self.bot, 'End3r'), [])
+
+    def test_remove_and_clear(self):
+        self.run_cmd('End3r', 'add cast fireball')
+        self.run_cmd('End3r', 'add laser eyes')
+        msgs = self.run_cmd('End3r', 'remove 2')
+        self.assertIn('Removed canon power: laser eyes', msgs[0])
+        msgs = self.run_cmd('End3r', 'clear')
+        self.assertEqual(msgs, ['Cleared your canon powers.'])
+        self.assertEqual(pw.get_powers(self.bot, 'End3r'), [])
+
+    def test_rejects_long_and_strips_codes(self):
+        msgs = self.run_cmd('End3r', 'add ' + ('x' * 61))
+        self.assertIn('at most 60 characters', msgs[0])
+        msgs = self.run_cmd('End3r', 'add \x02cast\x0f fireball')
+        self.assertEqual(msgs, ['Added canon power 1/2: cast fireball'])
+
+    def test_admin_addfor_and_clear_other(self):
+        msgs = self.run_cmd('End3r', 'addfor Golden1 laser eyes', admin=True, owner=True)
+        self.assertEqual(msgs, ['Added canon power 1/2 for Golden1: laser eyes'])
+        msgs = self.run_cmd('Peon', 'addfor Golden1 more', admin=False)
+        self.assertIn('Only admins', msgs[0])
+        self.assertEqual(pw.get_powers(self.bot, 'Golden1'), ['laser eyes'])
+        msgs = self.run_cmd('Peon', 'clear Golden1', admin=False)
+        self.assertIn('Only admins', msgs[0])
+        msgs = self.run_cmd('End3r', 'clear Golden1', admin=True, owner=True)
+        self.assertEqual(msgs, ["Cleared Golden1's canon powers."])
+        self.assertEqual(pw.get_powers(self.bot, 'Golden1'), [])
+
+    def test_admin_removefor(self):
+        pw.add_power(self.bot, 'Golden1', 'laser eyes')
+        pw.add_power(self.bot, 'Golden1', 'ice wall')
+        msgs = self.run_cmd('End3r', 'removefor Golden1 1', admin=True, owner=True)
+        self.assertIn('Removed a canon power from Golden1: laser eyes', msgs[0])
+        self.assertEqual(pw.get_powers(self.bot, 'Golden1'), ['ice wall'])
+
+    def test_help_replies_in_channel_with_guide(self):
+        replies = self.run_cmd('SoulCareer', 'help')
+        self.assertEqual(replies, [])
+        self.assertEqual(self.bot.said, [
+            ('SoulCareer: $power commands and guide: https://github.com/lord3nd3r/ibot-plugins/blob/main/docs/power.md', '#cy'),
+        ])
+        self.assertNotIn('addfor', self.bot.said[0][0])
+        self.assertNotIn('OFF', self.bot.said[0][0])
+
+    def test_help_aliases_and_not_nick_lookup(self):
+        pw.add_power(self.bot, 'help', 'time stop')
+        for arg in ('help', '?', 'commands', 'help please'):
+            self.run_cmd('End3r', arg)
+            self.assertEqual(self.bot.replies, [])
+            self.assertEqual(len(self.bot.said), 1, arg)
+            text, dest = self.bot.said[0]
+            self.assertEqual(dest, '#cy')
+            self.assertEqual(text, 'End3r: $power commands and guide: https://github.com/lord3nd3r/ibot-plugins/blob/main/docs/power.md')
+            self.assertNotIn('time stop', text)
+            self.assertNotIn('canon power', text.lower())
+
+    def test_help_in_pm_is_one_line_with_guide(self):
+        self.run_cmd('End3r', 'help', sender='End3r')
+        self.assertEqual(self.bot.replies, [])
+        self.assertEqual(self.bot.said, [
+            ('End3r: $power commands and guide: https://github.com/lord3nd3r/ibot-plugins/blob/main/docs/power.md', 'End3r'),
+        ])
+        self.assertNotIn('OFF', self.bot.said[0][0])
+
+    def test_help_notes_when_channel_off(self):
+        pw.set_channel_enabled(self.bot, '#cy', False)
+        try:
+            self.run_cmd('SoulCareer', 'help')
+            self.assertEqual(self.bot.replies, [])
+            self.assertEqual(self.bot.said, [
+                ('SoulCareer: $power commands and guide: https://github.com/lord3nd3r/ibot-plugins/blob/main/docs/power.md (powers are OFF in #cy)', '#cy'),
+            ])
+        finally:
+            pw.set_channel_enabled(self.bot, '#cy', True)
+
+    def test_default_off_refuses_management_in_channel(self):
+        other = FakeBot(self.homedir)
+        # new bot, same store after load — actually same JSON but in-process cache is shared.
+        # Disable #cy for this test, then restore.
+        pw.set_channel_enabled(self.bot, '#cy', False)
+        try:
+            self.assertFalse(pw.channel_enabled(self.bot, '#cy'))
+            msgs = self.run_cmd('End3r', 'add cast fireball')
+            self.assertEqual(len(msgs), 1)
+            self.assertIn('Powers are off in #cy', msgs[0])
+            self.assertIn('$power on', msgs[0])
+            self.assertEqual(pw.get_powers(self.bot, 'End3r'), [])
+            msgs = self.run_cmd('End3r', '')
+            self.assertIn('Powers are off in #cy', msgs[0])
+            msgs = self.run_cmd('End3r', 'Golden1')
+            self.assertIn('Powers are off in #cy', msgs[0])
+            msgs = self.run_cmd('End3r', 'list')
+            self.assertIn('Powers are off in #cy', msgs[0])
+        finally:
+            pw.set_channel_enabled(self.bot, '#cy', True)
+
+    def test_management_still_works_in_pm_when_channels_off(self):
+        pw.set_channel_enabled(self.bot, '#cy', False)
+        try:
+            msgs = self.run_cmd('End3r', 'add cast fireball', sender='End3r')
+            self.assertEqual(msgs, ['Added canon power 1/2: cast fireball'])
+        finally:
+            pw.set_channel_enabled(self.bot, '#cy', True)
+
+    def test_on_off_requires_op_or_admin_and_persists(self):
+        pw.set_channel_enabled(self.bot, '#cy', False)
+        msgs = self.run_cmd('Peon', 'on')
+        self.assertIn('Only channel operators or bot admins', msgs[0])
+        self.assertFalse(pw.channel_enabled(self.bot, '#cy'))
+
+        # bot admin can toggle without channel op
+        self.run_cmd('End3r', 'on', admin=True, owner=True)
+        self.assertEqual(self.bot.said, [('Powers are ON for #cy.', None)])
+        self.assertTrue(pw.channel_enabled(self.bot, '#cy'))
+
+        # channel op (not bot admin) can turn it off
+        self.bot.channels['#cy'] = SimpleNamespace(
+            is_op=lambda n: n.lower() == 'chanop',
+            privileges={'ChanOp': 4},
+        )
+        self.run_cmd('ChanOp', 'off')
+        self.assertEqual(self.bot.said, [('Powers are OFF for #cy.', None)])
+        self.assertFalse(pw.channel_enabled(self.bot, '#cy'))
+
+        # survives reload from JSON
+        pw.reset_for_tests()
+        fresh = FakeBot(self.homedir)
+        pw.load(fresh)
+        self.assertFalse(pw.channel_enabled(fresh, '#cy'))
+        # #other never enabled
+        self.assertFalse(pw.channel_enabled(fresh, '#other'))
+
+    def test_on_off_reserved_and_pm_refuses_toggle(self):
+        pw.add_power(self.bot, 'on', 'laser eyes')
+        # reserved: does not look up nick "on" even if powers are on
+        self.run_cmd('Peon', 'on')
+        self.assertTrue(self.bot.replies and 'Only channel operators' in self.bot.replies[0])
+        self.assertFalse(any('laser eyes' in t for t in self.bot.replies))
+        self.run_cmd('End3r', 'on', sender='End3r', admin=True, owner=True)
+        self.assertEqual(self.bot.said, [('Powers can only be turned on or off in a channel.', None)])
+
+    def test_unknown_single_word_suggests_add(self):
+        msgs = self.run_cmd('Golden1', 'fart')
+        self.assertEqual(msgs, ['No one named fart has powers. To add it as yours: $power add fart'])
+        msgs = self.run_cmd('End3r', 'show fart')
+        self.assertEqual(msgs, ['No one named fart has powers. To add it as yours: $power add fart'])
+        # A nick present in the channel with no power keeps the old wording.
+        self.bot.channels['#cy'] = SimpleNamespace(users={'Jay': object()})
+        msgs = self.run_cmd('End3r', 'Jay')
+        self.assertEqual(msgs, ['No canon powers are set for Jay.'])
+
+    def test_list_prefers_channel_nicks_and_empty_message(self):
+        msgs = self.run_cmd('End3r', 'list')
+        self.assertEqual(msgs, ['Nobody here has a canon power yet. Add one with $power add <description>.'])
+        self.run_cmd('End3r', 'add fire breath')
+        self.run_cmd('Golden1', 'add ice shield')
+        pw.add_power(self.bot, 'Weasel', 'time stop')
+        self.bot.channels['#cy'] = SimpleNamespace(users={
+            'End3r': object(), 'Golden1': object(),
+        })
+        msgs = self.run_cmd('End3r', 'list')
+        self.assertEqual(len(msgs), 1)
+        # Present nicks first, then people not in the channel.
+        self.assertTrue(msgs[0].startswith('End3r: fire breath | Golden1: ice shield'))
+        self.assertIn('Weasel: time stop', msgs[0])
+        self.assertLess(msgs[0].index('Golden1'), msgs[0].index('Weasel'))
+
+    def test_list_in_pm_lists_all_and_list_is_reserved(self):
+        pw.add_power(self.bot, 'list', 'time stop')
+        self.run_cmd('End3r', 'add fire breath')
+        # reserved: does not look up a nick named "list"
+        msgs = self.run_cmd('End3r', 'list', sender='End3r')
+        self.assertTrue(msgs)
+        # PM lists everyone, including a stored nick "list" — but as a roster row, not a lookup.
+        self.assertIn('End3r: fire breath', msgs[0])
+        self.assertIn('list: time stop', msgs[0])
+        self.assertNotIn("list's canon", msgs[0])
+        self.assertNotIn('No one named list', msgs[0])
+        self.assertNotIn('No canon powers are set for list', msgs[0])
+
+    def test_list_reserved_in_channel(self):
+        pw.add_power(self.bot, 'list', 'time stop')
+        msgs = self.run_cmd('Peon', 'list')
+        # empty channel roster except stored "list" user, not present
+        self.assertTrue(msgs)
+        self.assertIn('time stop', msgs[0])  # all holders after present (none)
+        self.assertNotIn("list's canon power", msgs[0])
+        self.assertNotIn('No one named list', msgs[0])
+
+
+class RosterFormatTests(unittest.TestCase):
+    def test_format_roster_fits_two_lines_then_truncates(self):
+        entries = [
+            ('Alice', ['one']), ('Bob', ['two']), ('Carol', ['three']),
+            ('Dave', ['four']), ('Eve', ['five']),
+        ]
+        # Line 1 holds Alice+Bob (21). Carol+Dave is 26, so line 2 is Carol plus leftover.
+        lines = pw.format_roster(entries, max_len=24, max_lines=2)
+        self.assertEqual(lines[0], 'Alice: one | Bob: two')
+        self.assertEqual(lines[1], 'Carol: three …and 2 more')
+        self.assertEqual(len(lines), 2)
+
+    def test_format_roster_empty(self):
+        self.assertEqual(pw.format_roster([]), [])

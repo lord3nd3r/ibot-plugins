@@ -1,0 +1,1130 @@
+"""Canon superpowers: each chatter can save up to two, and glitchy treats them as canon.
+
+Commands:
+    $power                      show yours
+    $power add <description>    add one (max 2, 60 characters)
+    $power <nick>               show someone else's
+    $power remove <n|desc>      remove one of yours
+    $power clear                remove all of yours
+    $power list                 list who has powers (channel, or all in PM)
+    $power help                 one-line pointer to the docs guide (? and commands too)
+    $power on / $power off      per channel, ops and bot admins (default off)
+    Admins: $power addfor <nick> <description>
+            $power removefor <nick> <n|desc>
+            $power clear <nick>
+
+Storage is a JSON file in the bot homedir (powers.json), falling back to
+this scripts directory. The file is runtime data and must not be committed.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import unicodedata
+from typing import Optional
+
+try:
+    from sopel import plugin
+except ImportError:  # unit tests without the ibot/sopel shim
+    class _PluginShim:
+        def command(self, *a, **k):
+            return lambda f: f
+        def example(self, *a, **k):
+            return lambda f: f
+    plugin = _PluginShim()
+
+MAX_POWERS = 2
+MAX_LEN = 60
+JSON_NAME = 'powers.json'
+MEMORY_KEY = 'canon_powers'
+
+_MIRC_COLOR_RE = re.compile(r'\x03(?:\d{1,2}(?:,\d{1,2})?)?')
+_IRC_CTRL_RE = re.compile(r'[\x00-\x1f\x7f-\x9f\u200b\u200c\u200d\uFEFF]')
+_IRC_FORMAT_RE = re.compile(r'[\x02\x0f\x16\x1d\x1f]')
+_NICK_RE = re.compile(r'^[A-Za-z\[\]\\`_^{|}][A-Za-z0-9\[\]\\`_^{|}-]{0,31}$')
+
+# Reserved command words so `$power add` is never treated as a nick lookup.
+_HELP_VERBS = frozenset({'help', '?', 'commands'})
+_SUBCOMMANDS = frozenset({
+    'add', 'set', 'remove', 'clear', 'show', 'list', 'help', '?', 'commands',
+    'on', 'off', 'addfor', 'setfor', 'removefor',
+})
+
+_lock = threading.RLock()
+_store: dict = {'powers': {}, 'channels': {}}
+_loaded = False
+
+# ---------------------------------------------------------------------------
+# identity / sanitizing
+# ---------------------------------------------------------------------------
+
+def normalize_nick(nick: str) -> str:
+    if not nick:
+        return ''
+    s = unicodedata.normalize('NFKC', str(nick))
+    s = _MIRC_COLOR_RE.sub('', s)
+    s = _IRC_FORMAT_RE.sub('', s)
+    s = _IRC_CTRL_RE.sub('', s)
+    return s.strip()
+
+
+def normalize_key(nick: str) -> str:
+    return normalize_nick(nick).lower()
+
+
+def sanitize_power(text: str) -> str:
+    """Strip IRC control codes and collapse whitespace. Does not cap length."""
+    if not text:
+        return ''
+    s = unicodedata.normalize('NFKC', str(text))
+    s = _MIRC_COLOR_RE.sub('', s)
+    s = _IRC_FORMAT_RE.sub('', s)
+    s = _IRC_CTRL_RE.sub('', s)
+    return ' '.join(s.split())
+
+
+def identity_key(account=None, nick=None) -> str:
+    acct = normalize_key(account) if account else ''
+    if acct:
+        return f'account:{acct}'
+    nk = normalize_key(nick) if nick else ''
+    if nk:
+        return f'nick:{nk}'
+    return ''
+
+
+def _prefix(bot=None) -> str:
+    try:
+        raw = getattr(getattr(getattr(bot, 'config', None), 'core', None), 'prefix', None)
+        if raw:
+            return re.sub(r'\\(.)', r'\1', str(raw))
+    except Exception:
+        pass
+    return '$'
+
+
+def _normalize_channel(channel) -> str:
+    if not channel:
+        return ''
+    c = str(channel).strip()
+    return c.lower() if c.startswith('#') else ''
+
+
+# ---------------------------------------------------------------------------
+# persistence
+# ---------------------------------------------------------------------------
+
+def _json_path(bot=None) -> str:
+    if bot is not None:
+        try:
+            homedir = getattr(getattr(bot, 'config', None), 'core', None)
+            homedir = getattr(homedir, 'homedir', None) if homedir is not None else None
+            if homedir:
+                return os.path.join(str(homedir), JSON_NAME)
+        except Exception:
+            pass
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), JSON_NAME)
+
+
+def _read_json(path: str) -> Optional[dict]:
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    powers = data.get('powers')
+    if not isinstance(powers, dict):
+        powers = {}
+    cleaned = {}
+    for key, entry in powers.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            continue
+        items = _entry_powers(entry)
+        if not items:
+            continue
+        cleaned[key] = {
+            'powers': items[:MAX_POWERS],
+            'display': normalize_nick(entry.get('display') or '') or key.split(':', 1)[-1],
+            'account': normalize_key(entry.get('account') or '') or None,
+            'nicks': [normalize_key(n) for n in (entry.get('nicks') or []) if n],
+            'updated': entry.get('updated') or 0,
+        }
+    channels = {}
+    raw_channels = data.get('channels')
+    if isinstance(raw_channels, dict):
+        for ch, entry in raw_channels.items():
+            key = _normalize_channel(ch)
+            if not key:
+                continue
+            if isinstance(entry, dict):
+                channels[key] = {
+                    'enabled': bool(entry.get('enabled')),
+                    'updated': entry.get('updated') or 0,
+                }
+            else:
+                channels[key] = {'enabled': bool(entry), 'updated': 0}
+    return {'powers': cleaned, 'channels': channels}
+
+
+def _write_json(path: str, data: dict) -> None:
+    directory = os.path.dirname(path) or '.'
+    os.makedirs(directory, exist_ok=True)
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write('\n')
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _write_memory(bot, data: dict) -> None:
+    if bot is None:
+        return
+    try:
+        memory = getattr(bot, 'memory', None)
+        if memory is None:
+            return
+        memory[MEMORY_KEY] = data
+    except Exception:
+        pass
+
+
+def _read_memory(bot) -> Optional[dict]:
+    if bot is None:
+        return None
+    try:
+        memory = getattr(bot, 'memory', None)
+        if memory is None:
+            return None
+        mem = memory.get(MEMORY_KEY)
+    except Exception:
+        return None
+    if isinstance(mem, dict) and isinstance(mem.get('powers'), dict):
+        return mem
+    return None
+
+
+def load(bot=None) -> dict:
+    """Load persisted powers into the in-process store and bot.memory."""
+    global _loaded, _store
+    with _lock:
+        data = _read_json(_json_path(bot))
+        if data is None:
+            data = {'powers': {}, 'channels': {}}
+        data.setdefault('powers', {})
+        data.setdefault('channels', {})
+        _store = data
+        _write_memory(bot, _store)
+        _loaded = True
+        return _store
+
+
+def save(bot=None) -> None:
+    with _lock:
+        data = {
+            'powers': dict(_store.get('powers') or {}),
+            'channels': dict(_store.get('channels') or {}),
+        }
+        _write_memory(bot, data)
+        _write_json(_json_path(bot), data)
+
+
+def channel_enabled(bot, channel) -> bool:
+    """True only when this channel has been explicitly turned on. Default off."""
+    ch = _normalize_channel(channel)
+    if not ch:
+        return False
+    data = _ensure(bot)
+    entry = (data.get('channels') or {}).get(ch)
+    if isinstance(entry, dict):
+        return bool(entry.get('enabled'))
+    return bool(entry)
+
+
+def set_channel_enabled(bot, channel, enabled: bool) -> bool:
+    ch = _normalize_channel(channel)
+    if not ch:
+        return False
+    data = _ensure(bot)
+    channels = data.setdefault('channels', {})
+    channels[ch] = {'enabled': bool(enabled), 'updated': int(time.time())}
+    _store['channels'] = channels
+    _write_memory(bot, data)
+    save(bot)
+    return True
+
+
+def reset_for_tests() -> None:
+    """Clear in-process state. For unit tests only."""
+    global _loaded, _store
+    with _lock:
+        _store = {'powers': {}, 'channels': {}}
+        _loaded = False
+
+
+def _ensure(bot=None) -> dict:
+    with _lock:
+        if not _loaded:
+            load(bot)
+        mem = _read_memory(bot)
+        if mem is not None:
+            return mem
+        return _store
+
+
+def _entry_powers(entry) -> list:
+    if not isinstance(entry, dict):
+        return []
+    raw = entry.get('powers')
+    if raw is None and entry.get('power'):
+        raw = [entry.get('power')]
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out = []
+    seen = set()
+    for item in raw:
+        text = sanitize_power(item)
+        if not text:
+            continue
+        fold = text.casefold()
+        if fold in seen:
+            continue
+        seen.add(fold)
+        out.append(text[:MAX_LEN] if len(text) > MAX_LEN else text)
+        if len(out) >= MAX_POWERS:
+            break
+    return out
+
+
+# ---------------------------------------------------------------------------
+# lookup / mutate
+# ---------------------------------------------------------------------------
+
+def _account_for(bot, channel, nick) -> Optional[str]:
+    """Best-effort NickServ account for a nick currently on the network."""
+    want = normalize_key(nick)
+    if not want:
+        return None
+
+    def from_user(user):
+        acct = getattr(user, 'account', None)
+        return normalize_key(acct) if acct else None
+
+    users = getattr(bot, 'users', None) if bot is not None else None
+    if users:
+        try:
+            if nick in users:
+                acct = from_user(users[nick])
+                if acct:
+                    return acct
+            for n, user in list(users.items()):
+                if normalize_key(n) == want:
+                    acct = from_user(user)
+                    if acct:
+                        return acct
+        except Exception:
+            pass
+    if bot is not None and channel:
+        try:
+            channels = getattr(bot, 'channels', None) or {}
+            chan = channels.get(channel) or channels.get(str(channel).lower())
+            chan_users = getattr(chan, 'users', None) if chan is not None else None
+            if chan_users:
+                for n, user in list(chan_users.items()):
+                    if normalize_key(n) == want:
+                        acct = from_user(user)
+                        if acct:
+                            return acct
+        except Exception:
+            pass
+    return None
+
+
+def _speaker_account(trigger) -> Optional[str]:
+    acct = getattr(trigger, 'account', None) if trigger is not None else None
+    return normalize_key(acct) if acct else None
+
+
+def find_entry(bot, nick, account=None):
+    """Return (key, entry) for this person, or (None, None)."""
+    data = _ensure(bot)
+    powers = data.get('powers') or {}
+    acct = normalize_key(account) if account else ''
+    if acct:
+        key = f'account:{acct}'
+        if key in powers:
+            return key, powers[key]
+    nk = normalize_key(nick)
+    if not nk:
+        return None, None
+    key = f'nick:{nk}'
+    if key in powers:
+        return key, powers[key]
+    for k, entry in powers.items():
+        if not isinstance(entry, dict):
+            continue
+        if normalize_key(entry.get('account') or '') == nk:
+            return k, entry
+        if normalize_key(entry.get('display') or '') == nk:
+            return k, entry
+        nicks = [normalize_key(n) for n in (entry.get('nicks') or [])]
+        if nk in nicks:
+            return k, entry
+    return None, None
+
+
+def get_powers(bot, nick, account=None) -> list:
+    _, entry = find_entry(bot, nick, account=account)
+    return list(_entry_powers(entry)) if entry else []
+
+
+def _upsert_entry(bot, *, nick, account=None, powers_list, display=None):
+    data = _ensure(bot)
+    powers = data.setdefault('powers', {})
+    acct = normalize_key(account) if account else ''
+    nk = normalize_key(nick)
+    key = identity_key(acct or None, nick)
+    if not key:
+        return key
+    existing_key, existing = find_entry(bot, nick, account=acct or None)
+    nicks = []
+    if existing:
+        nicks = [normalize_key(n) for n in (existing.get('nicks') or []) if n]
+    if nk and nk not in nicks:
+        nicks.append(nk)
+    if existing_key and existing_key != key:
+        powers.pop(existing_key, None)
+    powers[key] = {
+        'powers': list(powers_list),
+        'display': normalize_nick(display or nick) or nk,
+        'account': acct or None,
+        'nicks': nicks,
+        'updated': int(time.time()),
+    }
+    if not powers_list:
+        powers.pop(key, None)
+    _store['powers'] = powers
+    _write_memory(bot, _store)
+    save(bot)
+    return key
+
+
+def add_power(bot, nick, description, account=None, display=None):
+    """Add a power. Returns ('ok', text), ('dup', text), ('full', list), or ('bad', reason)."""
+    text = sanitize_power(description)
+    if not text:
+        return 'bad', 'empty'
+    if len(text) > MAX_LEN:
+        return 'bad', 'long'
+    current = get_powers(bot, nick, account=account)
+    fold = text.casefold()
+    if any(p.casefold() == fold for p in current):
+        return 'dup', text
+    if len(current) >= MAX_POWERS:
+        return 'full', current
+    current.append(text)
+    _upsert_entry(bot, nick=nick, account=account, powers_list=current, display=display or nick)
+    return 'ok', text
+
+
+def remove_power(bot, nick, selector, account=None, display=None):
+    """Remove by 1-based index or description. Returns ('ok', text), ('gone',), ('ambiguous', matches), ('missing',)."""
+    current = get_powers(bot, nick, account=account)
+    if not current:
+        return 'missing', None
+    raw = sanitize_power(selector)
+    if not raw:
+        return 'gone', None
+    if raw.isdigit():
+        idx = int(raw)
+        if 1 <= idx <= len(current):
+            text = current.pop(idx - 1)
+            _upsert_entry(bot, nick=nick, account=account, powers_list=current, display=display or nick)
+            return 'ok', text
+        return 'gone', None
+    fold = raw.casefold()
+    exact = [i for i, p in enumerate(current) if p.casefold() == fold]
+    if len(exact) == 1:
+        text = current.pop(exact[0])
+        _upsert_entry(bot, nick=nick, account=account, powers_list=current, display=display or nick)
+        return 'ok', text
+    partial = [p for p in current if fold in p.casefold()]
+    if len(partial) == 1:
+        current = [p for p in current if p.casefold() != partial[0].casefold()]
+        _upsert_entry(bot, nick=nick, account=account, powers_list=current, display=display or nick)
+        return 'ok', partial[0]
+    if len(partial) > 1:
+        return 'ambiguous', partial
+    return 'gone', None
+
+
+def clear_powers(bot, nick, account=None) -> int:
+    current = get_powers(bot, nick, account=account)
+    if not current:
+        return 0
+    _upsert_entry(bot, nick=nick, account=account, powers_list=[], display=nick)
+    return len(current)
+
+
+def _known_displays(bot) -> dict:
+    """lower-nick -> preferred display, from stored entries."""
+    data = _ensure(bot)
+    out = {}
+    for key, entry in (data.get('powers') or {}).items():
+        display = normalize_nick(entry.get('display') or '') or key.split(':', 1)[-1]
+        if display:
+            out[normalize_key(display)] = display
+        for n in entry.get('nicks') or []:
+            nk = normalize_key(n)
+            if nk and nk not in out:
+                out[nk] = normalize_nick(n) or display
+        acct = normalize_key(entry.get('account') or '')
+        if acct and acct not in out:
+            out[acct] = display
+    return out
+
+
+def _channel_nicks(bot, channel) -> dict:
+    """lower-nick -> display nick currently in the channel or user list."""
+    out = {}
+
+    def add(n):
+        disp = normalize_nick(str(n))
+        key = normalize_key(disp)
+        if key:
+            out[key] = disp
+
+    if bot is None:
+        return out
+    users = getattr(bot, 'users', None)
+    if users:
+        try:
+            for n in list(users):
+                add(n)
+        except Exception:
+            pass
+    if channel:
+        try:
+            channels = getattr(bot, 'channels', None) or {}
+            chan = channels.get(channel) or channels.get(str(channel).lower())
+            chan_users = getattr(chan, 'users', None) if chan is not None else None
+            if chan_users:
+                for n in list(chan_users):
+                    add(n)
+        except Exception:
+            pass
+    return out
+
+
+def _present_nicks(bot, channel) -> dict:
+    """lower-nick -> display for nicks currently in this channel only."""
+    out = {}
+    if bot is None or not channel:
+        return out
+    try:
+        channels = getattr(bot, 'channels', None) or {}
+        chan = channels.get(channel) or channels.get(str(channel).lower())
+        chan_users = getattr(chan, 'users', None) if chan is not None else None
+        if not chan_users:
+            return out
+        for n in list(chan_users):
+            disp = normalize_nick(str(n))
+            key = normalize_key(disp)
+            if key:
+                out[key] = disp
+    except Exception:
+        return out
+    return out
+
+
+def iter_power_holders(bot):
+    """Yield (key, display, powers) for everyone with at least one saved power."""
+    data = _ensure(bot)
+    out = []
+    for key, entry in (data.get('powers') or {}).items():
+        items = _entry_powers(entry)
+        if not items:
+            continue
+        display = normalize_nick(entry.get('display') or '') or key.split(':', 1)[-1]
+        out.append((key, display, items))
+    out.sort(key=lambda row: normalize_key(row[1]))
+    return out
+
+
+def collect_roster(bot, trigger=None, channel=None, present_only=False):
+    """Return [(display, powers), ...] with in-channel nicks first when a channel is given."""
+    ch = channel
+    if ch is None and trigger is not None and not _is_pm(trigger):
+        ch = getattr(trigger, 'sender', None)
+    present = _present_nicks(bot, ch) if ch else {}
+    seen = set()
+    roster = []
+    # Prefer people currently in the channel.
+    for lower, display in sorted(present.items(), key=lambda kv: kv[0]):
+        account = _account_for(bot, ch, display)
+        key, entry = find_entry(bot, display, account=account)
+        items = _entry_powers(entry) if entry else []
+        if not items:
+            continue
+        roster.append((display, items))
+        if key:
+            seen.add(key)
+    if not present_only:
+        for key, display, items in iter_power_holders(bot):
+            if key in seen:
+                continue
+            # If they're in the channel under another alias, skip — already listed.
+            if normalize_key(display) in present:
+                continue
+            roster.append((display, items))
+            seen.add(key)
+    return roster
+
+
+# Safe-ish IRC payload length (RFC 512 includes the prefix). Two lines max.
+_ROSTER_LINE = 400
+
+
+def format_roster(entries, max_len=_ROSTER_LINE, max_lines=2):
+    """Format power holders into at most two IRC lines, with '…and N more' if needed."""
+    if not entries:
+        return []
+    parts = [f"{name}: {', '.join(items)}" for name, items in entries]
+    lines = []
+    current = ''
+    used = 0
+    for i, part in enumerate(parts):
+        candidate = part if not current else current + ' | ' + part
+        if len(candidate) <= max_len:
+            current = candidate
+            used = i + 1
+            continue
+        if current and len(lines) + 1 < max_lines:
+            lines.append(current)
+            current = part if len(part) <= max_len else part[: max(1, max_len - 1)] + '…'
+            used = i + 1
+            continue
+        remaining = len(parts) - used
+        suffix = f" …and {remaining} more"
+        if current:
+            if len(current) + len(suffix) <= max_len:
+                lines.append(current + suffix)
+            else:
+                room = max_len - len(suffix)
+                if room > 1:
+                    lines.append(current[: room - 1] + '…' + suffix)
+                else:
+                    lines.append(suffix.strip())
+        else:
+            # First entry alone is longer than a line; trim and note the rest.
+            room = max_len - len(suffix)
+            core = part if room <= 1 else part[: room - 1] + '…'
+            lines.append((core + suffix) if room > 1 else suffix.strip())
+        current = ''
+        used = i
+        break
+    if current:
+        lines.append(current)
+    return lines[:max_lines]
+
+
+def target_is_known(bot, trigger, nick) -> bool:
+    """True if nick is in the current channel or already has a stored power entry."""
+    if not nick:
+        return False
+    key, entry = find_entry(bot, nick, account=_account_for(
+        bot,
+        None if trigger is None or _is_pm(trigger) else getattr(trigger, 'sender', None),
+        nick,
+    ))
+    if entry is not None:
+        return True
+    if trigger is None or _is_pm(trigger):
+        # In PM, also treat a nick the bot can currently see as known.
+        return normalize_key(nick) in _channel_nicks(bot, None)
+    present = _present_nicks(bot, getattr(trigger, 'sender', None))
+    if normalize_key(nick) in present:
+        return True
+    # Fall back to the wider user list if the channel object has no roster yet.
+    return normalize_key(nick) in _channel_nicks(bot, getattr(trigger, 'sender', None))
+
+
+def nicks_named_in(text, candidates: dict) -> list:
+    """Return display nicks from candidates that appear as tokens in text."""
+    found = []
+    seen = set()
+    for raw in (text or '').split():
+        token = raw.strip('.,:;!?\'\"()*')
+        key = normalize_key(token)
+        if key and key in candidates and key not in seen:
+            seen.add(key)
+            found.append(candidates[key])
+    return found
+
+
+def collect_subjects(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None):
+    """Speaker first, then nicks named/targeted in the message (not the bot)."""
+    channel = getattr(trigger, 'sender', None) if trigger is not None else None
+    candidates = _known_displays(bot)
+    candidates.update(_channel_nicks(bot, channel))
+    for n in extra_nicks or []:
+        key = normalize_key(n)
+        if key and key not in candidates:
+            candidates[key] = normalize_nick(n) or n
+    speaker_disp = normalize_nick(speaker) or speaker
+    speaker_key = normalize_key(speaker)
+    bot_key = normalize_key(bot_nick) if bot_nick else ''
+    if speaker_key:
+        candidates[speaker_key] = speaker_disp
+    named = nicks_named_in(text, candidates)
+    subjects = []
+    seen = set()
+    if speaker_key:
+        subjects.append(speaker_disp)
+        seen.add(speaker_key)
+    for disp in named:
+        key = normalize_key(disp)
+        if not key or key in seen or key == bot_key:
+            continue
+        subjects.append(disp)
+        seen.add(key)
+    return subjects
+
+
+def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None) -> str:
+    """System-prompt block for the speaker and nicks named in this message only."""
+    channel = getattr(trigger, 'sender', None) if trigger is not None else None
+    if not channel_enabled(bot, channel):
+        return ''
+    subjects = collect_subjects(bot, trigger, text, speaker, bot_nick, extra_nicks=extra_nicks)
+    if not subjects:
+        return ''
+    prefix = _prefix(bot)
+    lines = [
+        "CANON POWERS: each chatter has up to two saved superpowers. "
+        "When someone claims to use an ability, spell, attack, or similar (including in a /me action), "
+        "check it against that person's powers listed below. If it matches either power, treat it as "
+        "canon and play along. If it matches neither, call it out playfully and stay in the bit. "
+        f"If they have no saved power, tell them to add one with {prefix}power add <description>. "
+        "Plain chat that is not claiming a power is unaffected."
+    ]
+    for disp in subjects:
+        account = None
+        if trigger is not None and normalize_key(disp) == normalize_key(getattr(trigger, 'nick', '') or speaker):
+            account = _speaker_account(trigger)
+        else:
+            channel = getattr(trigger, 'sender', None) if trigger is not None else None
+            account = _account_for(bot, channel, disp)
+        items = get_powers(bot, disp, account=account)
+        if items:
+            lines.append(f"{disp}: " + "; ".join(items))
+        else:
+            lines.append(f"{disp}: (none)")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# admin + command helpers
+# ---------------------------------------------------------------------------
+
+def _is_admin(bot, trigger) -> bool:
+    if trigger is None:
+        return False
+    if getattr(trigger, 'is_relayed', False):
+        return False
+    if getattr(trigger, 'owner', False) or getattr(trigger, 'admin', False):
+        return True
+    nick = normalize_key(getattr(trigger, 'nick', '') or '')
+    if not nick:
+        return False
+    try:
+        core = getattr(getattr(bot, 'config', None), 'core', None)
+    except Exception:
+        core = None
+    if core is None:
+        return False
+    owner = getattr(core, 'owner', None)
+    if isinstance(owner, (list, tuple, set)):
+        if nick in {normalize_key(o) for o in owner}:
+            return True
+    elif owner and nick == normalize_key(owner):
+        return True
+    owner_acct = getattr(core, 'owner_account', None)
+    acct = _speaker_account(trigger)
+    if owner_acct and acct and acct == normalize_key(owner_acct):
+        return True
+    admins = getattr(core, 'admins', None)
+    if isinstance(admins, (list, tuple, set)):
+        return nick in {normalize_key(a) for a in admins}
+    if isinstance(admins, str) and admins.strip():
+        return nick in {a.strip().lower() for a in re.split(r'[,\s]+', admins) if a.strip()}
+    return False
+
+
+def _is_pm(trigger) -> bool:
+    if trigger is None:
+        return False
+    if getattr(trigger, 'is_privmsg', False):
+        return True
+    sender = str(getattr(trigger, 'sender', '') or '')
+    return bool(sender) and not sender.startswith('#')
+
+
+def _is_channel_op(bot, trigger, channel=None) -> bool:
+    """True if nick has OP or higher in the channel (not mere voice or halfop)."""
+    if trigger is None:
+        return False
+    _OP = 4
+    try:
+        from sopel import privileges as _priv
+        _OP = int(getattr(_priv, 'OP', 4))
+    except Exception:
+        pass
+    try:
+        chan = getattr(bot, 'channels', {}).get(channel or trigger.sender)
+        if not chan:
+            return False
+        if hasattr(chan, 'is_op') and chan.is_op(trigger.nick):
+            return True
+        if hasattr(chan, 'is_admin') and chan.is_admin(trigger.nick):
+            return True
+        if hasattr(chan, 'is_owner') and chan.is_owner(trigger.nick):
+            return True
+        if hasattr(chan, 'has_privilege') and chan.has_privilege(trigger.nick, _OP):
+            return True
+        privs = getattr(chan, 'privileges', None) or getattr(chan, 'privs', None)
+        if isinstance(privs, dict):
+            v = privs.get(trigger.nick)
+            if v is None:
+                v = privs.get(trigger.nick.lower()) if hasattr(trigger.nick, 'lower') else None
+            if v is None:
+                for k, val in privs.items():
+                    if str(k).lower() == str(trigger.nick).lower():
+                        v = val
+                        break
+            if isinstance(v, int):
+                return bool(v & _OP) or bool(v & 8) or bool(v & 16)
+            if isinstance(v, (set, list, tuple)):
+                markers = {str(x).lower() for x in v}
+                return bool(markers & {'o', 'op', '@', 'a', 'admin', 'q', 'owner', '~', '&'})
+            if isinstance(v, str):
+                low = v.lower()
+                return any(m in low for m in ('@', 'o', '~', '&', 'op', 'admin', 'owner'))
+    except Exception:
+        return False
+    return False
+
+
+def _can_toggle(bot, trigger) -> bool:
+    return _is_admin(bot, trigger) or _is_channel_op(bot, trigger)
+
+
+GUIDE_URL = "https://github.com/lord3nd3r/ibot-plugins/blob/main/docs/power.md"
+
+
+def _send_help(bot, trigger) -> None:
+    """One line in the same place the command was used: no PM."""
+    p = _prefix(bot)
+    msg = f"{trigger.nick}: {p}power commands and guide: {GUIDE_URL}"
+    if not _is_pm(trigger) and not channel_enabled(bot, getattr(trigger, 'sender', None)):
+        msg += f" (powers are OFF in {trigger.sender})"
+    bot.say(msg, trigger.sender)
+
+
+def _refuse_if_channel_off(bot, trigger) -> bool:
+    if _is_pm(trigger) or channel_enabled(bot, getattr(trigger, 'sender', None)):
+        return False
+    p = _prefix(bot)
+    bot.reply(
+        f"Powers are off in {trigger.sender}. "
+        f"A channel op or bot admin can enable them with {p}power on."
+    )
+    return True
+
+
+def _toggle_channel(bot, trigger, enabled: bool) -> None:
+    if _is_pm(trigger):
+        bot.say("Powers can only be turned on or off in a channel.")
+        return
+    if not _can_toggle(bot, trigger):
+        bot.reply("Only channel operators or bot admins can turn powers on or off here.")
+        return
+    channel = trigger.sender
+    if set_channel_enabled(bot, channel, enabled):
+        bot.say(f"Powers are {'ON' if enabled else 'OFF'} for {channel}.")
+    else:
+        bot.say("Failed to update powers setting.")
+
+
+def _format_list(items, who=None, mine=False) -> str:
+    if not items:
+        return ''
+    lines = [f"{i}. {text}" for i, text in enumerate(items, 1)]
+    body = ' '.join(lines) if len(items) == 1 else ' | '.join(lines)
+    if mine:
+        label = 'Your canon power' if len(items) == 1 else 'Your canon powers'
+        return f"{label}: {body}"
+    who = who or 'they'
+    label = f"{who}'s canon power" if len(items) == 1 else f"{who}'s canon powers"
+    return f"{label}: {body}"
+
+
+def _resolve_target(bot, trigger, nick):
+    """(nick, account) for a named target, using channel presence when we can."""
+    display = normalize_nick(nick) or nick
+    channel = getattr(trigger, 'sender', None) if trigger is not None else None
+    account = _account_for(bot, channel, display)
+    return display, account
+
+
+def _add_and_reply(bot, trigger, nick, description, account=None, mine=False):
+    status, payload = add_power(bot, nick, description, account=account, display=nick)
+    p = _prefix(bot)
+    if status == 'bad' and payload == 'empty':
+        bot.reply(f"That power is empty. Try {p}power add <description>.")
+        return
+    if status == 'bad' and payload == 'long':
+        bot.reply(f"Powers can be at most {MAX_LEN} characters.")
+        return
+    if status == 'dup':
+        who = 'You already have' if mine else f"{nick} already has"
+        bot.reply(f"{who} that power: {payload}")
+        return
+    if status == 'full':
+        listing = _format_list(payload, who=nick, mine=mine)
+        if mine:
+            bot.reply(
+                f"You already have {MAX_POWERS} powers. "
+                f"Remove one first with {p}power remove <n|description>. {listing}"
+            )
+        else:
+            bot.reply(
+                f"{nick} already has {MAX_POWERS} powers. "
+                f"Remove one first with {p}power removefor {nick} <n|description>. {listing}"
+            )
+        return
+    items = get_powers(bot, nick, account=account)
+    slot = f"{len(items)}/{MAX_POWERS}"
+    if mine:
+        bot.reply(f"Added canon power {slot}: {payload}")
+    else:
+        bot.reply(f"Added canon power {slot} for {nick}: {payload}")
+
+
+def _remove_and_reply(bot, trigger, nick, selector, account=None, mine=False):
+    p = _prefix(bot)
+    status, payload = remove_power(bot, nick, selector, account=account, display=nick)
+    if status == 'missing':
+        bot.reply("You don't have a canon power to remove." if mine else f"{nick} has no canon powers.")
+        return
+    if status == 'gone':
+        hint = f"{p}power remove <n|description>" if mine else f"{p}power removefor {nick} <n|description>"
+        bot.reply(f"No matching power to remove. Use {hint}.")
+        return
+    if status == 'ambiguous':
+        bot.reply("That matches more than one power. Use the number: " + _format_list(payload, who=nick, mine=mine))
+        return
+    left = get_powers(bot, nick, account=account)
+    leftover = f" You have {len(left)} left." if mine else f" {nick} has {len(left)} left."
+    if not left:
+        leftover = " None left." if mine else f" {nick} has none left."
+    who = 'Removed canon power' if mine else f"Removed a canon power from {nick}"
+    bot.reply(f"{who}: {payload}.{leftover}")
+
+
+def _list_and_reply(bot, trigger) -> None:
+    p = _prefix(bot)
+    if _is_pm(trigger):
+        roster = collect_roster(bot, trigger, channel=None, present_only=False)
+        if not roster:
+            bot.reply(f"Nobody has a canon power yet. Add one with {p}power add <description>.")
+            return
+        for line in format_roster(roster):
+            bot.reply(line)
+        return
+    roster = collect_roster(bot, trigger, channel=trigger.sender, present_only=False)
+    if not roster:
+        bot.reply(f"Nobody here has a canon power yet. Add one with {p}power add <description>.")
+        return
+    for line in format_roster(roster):
+        bot.reply(line)
+
+
+def _show_and_reply(bot, trigger, nick=None, account=None, mine=False):
+    p = _prefix(bot)
+    if mine:
+        items = get_powers(bot, trigger.nick, account=_speaker_account(trigger))
+        if not items:
+            bot.reply(f"You don't have a canon power yet. Add one with {p}power add <description>.")
+            return
+        bot.reply(_format_list(items, mine=True))
+        return
+    display, acct = _resolve_target(bot, trigger, nick)
+    items = get_powers(bot, display, account=acct or account)
+    if items:
+        bot.reply(_format_list(items, who=display, mine=False))
+        return
+    if target_is_known(bot, trigger, display):
+        bot.reply(f"No canon powers are set for {display}.")
+        return
+    bot.reply(
+        f"No one named {display} has powers. To add it as yours: {p}power add {display}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# plugin hooks
+# ---------------------------------------------------------------------------
+
+def setup(bot):
+    load(bot)
+
+
+@plugin.command('power')
+@plugin.example('$power add cast fireball')
+@plugin.example('$power help')
+@plugin.example('$power on')
+@plugin.example('$power list')
+@plugin.example('$power')
+def cmd_power(bot, trigger):
+    """Show or edit your canon superpowers (up to two)."""
+    raw = (trigger.group(2) or '').strip()
+    p = _prefix(bot)
+    if not raw:
+        if _refuse_if_channel_off(bot, trigger):
+            return
+        _show_and_reply(bot, trigger, mine=True)
+        return
+
+    parts = raw.split(None, 1)
+    verb = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ''
+
+    if verb in _HELP_VERBS:
+        _send_help(bot, trigger)
+        return
+
+    if verb in ('on', 'off'):
+        _toggle_channel(bot, trigger, verb == 'on')
+        return
+
+    if _refuse_if_channel_off(bot, trigger):
+        return
+
+    if verb == 'list':
+        _list_and_reply(bot, trigger)
+        return
+
+    if verb in ('add', 'set'):
+        if not rest:
+            bot.reply(f"Usage: {p}power add <description>")
+            return
+        _add_and_reply(bot, trigger, trigger.nick, rest, account=_speaker_account(trigger), mine=True)
+        return
+
+    if verb in ('addfor', 'setfor'):
+        if not _is_admin(bot, trigger):
+            bot.reply("Only admins can add a power for someone else.")
+            return
+        bits = rest.split(None, 1)
+        if len(bits) < 2:
+            bot.reply(f"Usage: {p}power addfor <nick> <description>")
+            return
+        target, desc = bits[0], bits[1]
+        if not _NICK_RE.match(target.rstrip(',:')):
+            bot.reply("That doesn't look like a valid nick.")
+            return
+        display, account = _resolve_target(bot, trigger, target.rstrip(',:'))
+        _add_and_reply(bot, trigger, display, desc, account=account, mine=False)
+        return
+
+    if verb == 'remove':
+        if not rest:
+            bot.reply(f"Usage: {p}power remove <n|description>")
+            return
+        _remove_and_reply(bot, trigger, trigger.nick, rest, account=_speaker_account(trigger), mine=True)
+        return
+
+    if verb == 'removefor':
+        if not _is_admin(bot, trigger):
+            bot.reply("Only admins can remove someone else's power.")
+            return
+        bits = rest.split(None, 1)
+        if len(bits) < 2:
+            bot.reply(f"Usage: {p}power removefor <nick> <n|description>")
+            return
+        target, selector = bits[0], bits[1]
+        if not _NICK_RE.match(target.rstrip(',:')):
+            bot.reply("That doesn't look like a valid nick.")
+            return
+        display, account = _resolve_target(bot, trigger, target.rstrip(',:'))
+        _remove_and_reply(bot, trigger, display, selector, account=account, mine=False)
+        return
+
+    if verb == 'clear':
+        if not rest:
+            n = clear_powers(bot, trigger.nick, account=_speaker_account(trigger))
+            if not n:
+                bot.reply("You don't have a canon power to clear.")
+            else:
+                bot.reply("Cleared your canon powers.")
+            return
+        if not _is_admin(bot, trigger):
+            bot.reply("Only admins can clear someone else's powers.")
+            return
+        target = rest.split(None, 1)[0].rstrip(',:')
+        if not _NICK_RE.match(target):
+            bot.reply("That doesn't look like a valid nick.")
+            return
+        display, account = _resolve_target(bot, trigger, target)
+        n = clear_powers(bot, display, account=account)
+        if not n:
+            bot.reply(f"{display} has no canon powers.")
+        else:
+            bot.reply(f"Cleared {display}'s canon powers.")
+        return
+
+    if verb == 'show':
+        if not rest or len(rest.split()) != 1:
+            bot.reply(f"Usage: {p}power show <nick>")
+            return
+        target = rest.rstrip(',:')
+        if not _NICK_RE.match(target):
+            bot.reply("That doesn't look like a valid nick.")
+            return
+        _show_and_reply(bot, trigger, nick=target, mine=False)
+        return
+
+    # A single token is a nick lookup (not a set). Multi-word without a verb
+    # is probably someone forgetting `add`.
+    if len(raw.split()) == 1:
+        target = raw.rstrip(',:')
+        if verb in _SUBCOMMANDS:
+            _send_help(bot, trigger)
+            return
+        if not _NICK_RE.match(target):
+            bot.reply("That doesn't look like a valid nick. To add a power, use "
+                      f"{p}power add <description>.")
+            return
+        _show_and_reply(bot, trigger, nick=target, mine=False)
+        return
+
+    bot.reply(
+        f"To add a power, use {p}power add <description>. "
+        f"To look one up, use {p}power <nick>."
+    )
