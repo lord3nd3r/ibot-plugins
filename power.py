@@ -842,6 +842,56 @@ def match_saved_power(text, powers, bot_nick=None, speaker=None):
                 best = (needle, item)
     return best[1] if best else None
 
+_BARE_CAST_VERBS = (
+    r"rams?|slams?|unleashes?|fires?|casts?|hits?|attacks?|blasts?|shoots?|"
+    r"throws?|zaps?|smites?|strikes?|launches?|aims?|pounds?|drills?|shoves?|"
+    r"drives?|plunges?|jackhammers?|stuffs?|pumps?|wrecks?|drops?"
+)
+_BARE_CAST_ACTION = re.compile(r'^(?:' + _BARE_CAST_VERBS + r')\b', re.I)
+
+
+def credit_caster_in_reply(reply, speaker, bot_nick=None, power=None, text=None) -> str:
+    """If a /me starts as if the bot is casting, credit the speaker instead.
+
+    2026-12-03 21:12 Central #Canada: ACTION rams anal sex straight into Phoenix...
+    rendered as '* glitchy rams anal sex...'.
+    """
+    if not reply or not speaker:
+        return reply or ''
+    if text is not None and not looks_like_cast(text, bot_nick, speaker=speaker):
+        return reply
+    who = normalize_nick(speaker) or speaker
+    act = False
+    body = reply
+    if isinstance(reply, str) and reply.upper().startswith('ACTION '):
+        act, body = True, reply[7:]
+    body = body.lstrip()
+    if not body:
+        return reply
+    if re.match(rf'(?:watches|sees|narrates)\s+{re.escape(who)}\b', body, re.I):
+        return reply
+    if re.match(rf'{re.escape(who)}(?:\'s|’s|\b)', body, re.I):
+        return reply
+    if not _BARE_CAST_ACTION.match(body):
+        return reply
+    rewritten = body
+    if power:
+        needle = str(power).strip()
+        m = re.match(
+            rf'^((?:{_BARE_CAST_VERBS}))\s+' + re.escape(needle) + r'\b(.*)$',
+            body,
+            re.I,
+        )
+        if m:
+            verb, rest = m.group(1), m.group(2)
+            rewritten = f"{who}'s {needle} {verb.lower()}{rest}"
+        else:
+            rewritten = f"{who} {body}"
+    else:
+        rewritten = f"{who} {body}"
+    return ('ACTION ' + rewritten) if act else rewritten
+
+
 
 def nicks_named_in(text, candidates: dict) -> list:
     """Return display nicks from candidates that appear as tokens in text."""
@@ -972,7 +1022,7 @@ def restore_nicks_in_reply(bot, trigger, reply, text, speaker, bot_nick=None, ex
         if key in chosen or (tok and (not tok.islower() or any(c in tok for c in '-_') or any(ch.isdigit() for ch in tok))):
             add(tok)
     try:
-        return restore_nick_casing(reply, chosen.values())
+        out = restore_nick_casing(reply, chosen.values())
     except Exception:
         out = reply
         for disp in chosen.values():
@@ -980,7 +1030,14 @@ def restore_nicks_in_reply(bot, trigger, reply, text, speaker, bot_nick=None, ex
                 out = restore_nick_casing(out, [disp])
             except Exception:
                 continue
-        return out
+    try:
+        acct = _speaker_account(trigger) if trigger is not None else None
+        powers = get_powers(bot, speaker, account=acct) if speaker else []
+        matched = match_saved_power(text, powers, bot_nick, speaker)
+        out = credit_caster_in_reply(out, speaker, bot_nick, power=matched, text=text)
+    except Exception:
+        pass
+    return out
 
 
 def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, unhinged=False) -> str:
@@ -1006,8 +1063,12 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
         "If it matches either power, it is a valid canon cast: narrate a vivid, funny, specific "
         "result in 1-2 short IRC lines (a 1-2 line result is fine even if other instructions prefer "
         "a single line). Name the power using its saved wording, describe a creative effect that "
-        "fits that exact power, and include the target's reaction. Prefer starting the reply with "
-        "ACTION and a space (a /me). Vary the wording from earlier casts in this channel. "
+        "fits that exact power, and include the target's reaction. Name the caster (the speaker); "
+        "you are the narrator, never the one performing their power. Prefer starting the reply with "
+        "ACTION and a space (a /me), but the ACTION body must credit the caster in the opening "
+        "(for example ACTION End3r's fireball hits Pomni, or ACTION watches End3r's fireball ...). "
+        "Never start an ACTION with a bare verb such as rams, slams, unleashes, or fires that makes "
+        "the /me read as if you are using their power. Vary the wording from earlier casts in this channel. "
         "NEVER use a generic or repeated template, including: 'your power hits X', 'power connects with X', "
         "'X blasts Y', 'power nails/strikes/tags X', 'tags X with a wink', 'playful wink', or 'cheeky wink'. "
         "Preserve the exact capitalization of nicks as written in this note and in the user's message. "
@@ -1069,6 +1130,21 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
             f"do not mix first-person 'me'/'my' into a /me that treats you as the attacker. "
             f"A good first-person reply is: {who}'s kamehameha knocks me clean off my chair and I scramble up grinning. "
             f"A good ACTION is: ACTION staggers from {who}'s kamehameha, then flings a spark back."
+        )
+    else:
+        me = normalize_nick(bot_nick) or bot_nick or 'you'
+        others = [
+            d for d in subjects
+            if normalize_key(d) != normalize_key(who)
+        ]
+        tgt = ", ".join(others) if others else "the named target"
+        rule += (
+            f" THIRD-PARTY CAST: the caster is {who}, the target is {tgt}. "
+            f"You are only the narrator. Never perform {who}'s power yourself, and never write an ACTION "
+            f"that reads as if you ({me}) are the one ramming, slamming, unleashing, or firing it "
+            f"(a bad reply is: ACTION rams anal sex straight into {tgt}...). "
+            f"If you use ACTION, credit {who} in the opening, e.g. "
+            f"ACTION {who}'s anal sex slams into {tgt}... or ACTION watches {who}'s power hit {tgt}."
         )
     lines = [rule]
     for disp in subjects:

@@ -273,6 +273,71 @@ class PowerLibTests(unittest.TestCase):
         self.assertIn('does not match either of their saved powers (fire; anal sex)', miss)
         self.assertNotIn('VALID CANON CAST:', miss)
 
+    def test_credit_caster_in_third_party_action(self):
+        """2026-12-03 21:12 Central #Canada: * glitchy rams anal sex into Phoenix..."""
+        live = (
+            "ACTION rams anal sex straight into Phoenix's guts like a jackhammer on steroids, "
+            "stretching that hole into a gaping cum-dumpster; Phoenix howls and collapses "
+            "in a twitching puddle of his own mess."
+        )
+        text = "glitchy I attack Phoenix with anal sex."
+        out = pw.credit_caster_in_reply(live, 'End3r', 'glitchy', power='anal sex', text=text)
+        self.assertTrue(out.startswith("ACTION End3r's anal sex rams straight into Phoenix's guts"), out)
+        self.assertNotIn('ACTION rams ', out)
+        # Already credited /me lines stay put.
+        ok = "ACTION End3r's anal sex power leaves Ozymandias wobbling like a shocked penguin"
+        self.assertEqual(
+            pw.credit_caster_in_reply(ok, 'End3r', 'glitchy', power='anal sex',
+                                      text='glitchy I attack Ozymandias with anal sex'),
+            ok,
+        )
+        watch = "ACTION watches End3r's fireball turn Pomni's eyebrows into a memory"
+        self.assertEqual(
+            pw.credit_caster_in_reply(watch, 'End3r', 'glitchy', power='fireball',
+                                      text='glitchy I cast fireball at Pomni'),
+            watch,
+        )
+        # Plain (non-/me) narrator lines do not make the bot the caster.
+        plain = "anal sex rams Golden1's mind shield so hard it fractures"
+        self.assertEqual(
+            pw.credit_caster_in_reply(plain, 'End3r', 'glitchy', power='anal sex',
+                                      text='glitchy I attack Golden1 with anal sex.'),
+            plain,
+        )
+        # No power name after the verb: still credit the speaker.
+        self.assertEqual(
+            pw.credit_caster_in_reply('ACTION unleashes a blast at Phoenix', 'End3r', 'glitchy',
+                                      power='anal sex', text=text),
+            'ACTION End3r unleashes a blast at Phoenix',
+        )
+        pw.set_channel_enabled(self.bot, '#cy', True)
+        pw.add_power(self.bot, 'End3r', 'anal sex')
+        self.bot.users = {
+            'End3r': FakeUser('End3r'),
+            'Phoenix': FakeUser('Phoenix'),
+            'glitchy': FakeUser('glitchy'),
+        }
+        note = pw.prompt_note(
+            self.bot, trig('End3r'), text, 'End3r', 'glitchy', unhinged=True,
+        )
+        self.assertIn('THIRD-PARTY CAST: the caster is End3r, the target is Phoenix', note)
+        self.assertIn("ACTION End3r's anal sex slams into Phoenix", note)
+        self.assertIn('ACTION rams anal sex straight into Phoenix', note)  # as a bad-example warning
+        self.assertIn('you are the narrator, never the one performing their power', note)
+        self.assertNotIn('SELF-TARGET', note)
+        # Self-target notes must not get the third-party rule.
+        self_note = pw.prompt_note(
+            self.bot, trig('End3r'),
+            'glitchy I attack you with anal sex', 'End3r', 'glitchy',
+        )
+        self.assertIn('SELF-TARGET', self_note)
+        self.assertNotIn('THIRD-PARTY CAST', self_note)
+        # restore_nicks_in_reply also applies the post-check.
+        fixed = pw.restore_nicks_in_reply(
+            self.bot, trig('End3r'), live, text, 'End3r', 'glitchy',
+        )
+        self.assertTrue(fixed.startswith("ACTION End3r's anal sex rams straight into Phoenix's guts"), fixed)
+
     def test_prompt_note_self_target_and_non_cast(self):
         pw.set_channel_enabled(self.bot, '#cy', True)
         pw.add_power(self.bot, 'Neo_Nemesis', 'Kamehameha')
