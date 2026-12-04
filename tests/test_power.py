@@ -282,14 +282,28 @@ class PowerLibTests(unittest.TestCase):
         )
         text = "glitchy I attack Phoenix with anal sex."
         out = pw.credit_caster_in_reply(live, 'End3r', 'glitchy', power='anal sex', text=text)
-        self.assertTrue(out.startswith("ACTION End3r's anal sex rams straight into Phoenix's guts"), out)
+        self.assertTrue(out.startswith("End3r's anal sex rams straight into Phoenix's guts"), out)
+        self.assertFalse(out.upper().startswith("ACTION "), out)
         self.assertNotIn('ACTION rams ', out)
-        # Already credited /me lines stay put.
+        self.assertNotIn("ACTION End3r's", out)
+        # ACTION <Nick>'s ... must become a normal line, not '* glitchy End3r's'.
         ok = "ACTION End3r's anal sex power leaves Ozymandias wobbling like a shocked penguin"
         self.assertEqual(
             pw.credit_caster_in_reply(ok, 'End3r', 'glitchy', power='anal sex',
                                       text='glitchy I attack Ozymandias with anal sex'),
-            ok,
+            "End3r's anal sex power leaves Ozymandias wobbling like a shocked penguin",
+        )
+        boliver = (
+            "ACTION End3r's anal sex power pegs Boliver silly with a dildo twirl; "
+            "Boliver spins away giggling like a duck on helium."
+        )
+        self.assertEqual(
+            pw.credit_caster_in_reply(
+                boliver, 'End3r', 'glitchy', power='anal sex',
+                text='glitchy I attack Boliver with anal sex',
+            ),
+            "End3r's anal sex power pegs Boliver silly with a dildo twirl; "
+            "Boliver spins away giggling like a duck on helium.",
         )
         watch = "ACTION watches End3r's fireball turn Pomni's eyebrows into a memory"
         self.assertEqual(
@@ -308,7 +322,7 @@ class PowerLibTests(unittest.TestCase):
         self.assertEqual(
             pw.credit_caster_in_reply('ACTION unleashes a blast at Phoenix', 'End3r', 'glitchy',
                                       power='anal sex', text=text),
-            'ACTION End3r unleashes a blast at Phoenix',
+            'End3r unleashes a blast at Phoenix',
         )
         pw.set_channel_enabled(self.bot, '#cy', True)
         pw.add_power(self.bot, 'End3r', 'anal sex')
@@ -321,7 +335,9 @@ class PowerLibTests(unittest.TestCase):
             self.bot, trig('End3r'), text, 'End3r', 'glitchy', unhinged=True,
         )
         self.assertIn('THIRD-PARTY CAST: the caster is End3r, the target is Phoenix', note)
-        self.assertIn("ACTION End3r's anal sex slams into Phoenix", note)
+        self.assertIn("End3r's anal sex slams into Phoenix", note)
+        self.assertIn("ACTION watches End3r's anal sex slam into Phoenix", note)
+        self.assertIn("Never start an ACTION with End3r or End3r's", note)
         self.assertIn('ACTION rams anal sex straight into Phoenix', note)  # as a bad-example warning
         self.assertIn('you are the narrator, never the one performing their power', note)
         self.assertNotIn('SELF-TARGET', note)
@@ -336,7 +352,8 @@ class PowerLibTests(unittest.TestCase):
         fixed = pw.restore_nicks_in_reply(
             self.bot, trig('End3r'), live, text, 'End3r', 'glitchy',
         )
-        self.assertTrue(fixed.startswith("ACTION End3r's anal sex rams straight into Phoenix's guts"), fixed)
+        self.assertTrue(fixed.startswith("End3r's anal sex rams straight into Phoenix's guts"), fixed)
+        self.assertFalse(fixed.upper().startswith("ACTION "), fixed)
 
     def test_prompt_note_self_target_and_non_cast(self):
         pw.set_channel_enabled(self.bot, '#cy', True)
@@ -525,9 +542,10 @@ class PowerLibTests(unittest.TestCase):
             'glitchy: I hit End3r with kamehameha',
             'Neo_Nemesis', 'glitchy',
         )
+        # ACTION starting with the caster would render as '* glitchy Neo_Nemesis ...'.
         self.assertEqual(
             fixed,
-            'ACTION Neo_Nemesis blasts End3r with 1 Kamehameha',
+            'Neo_Nemesis blasts End3r with 1 Kamehameha',
         )
         # No roster at all: casing as typed in the user message is enough.
         self.bot.users = {}

@@ -83,7 +83,7 @@ These are ignored (glitchy never answers them):
 
 Once the line is addressed, glitchy checks the claim against your saved powers. Multi-word names match as a phrase, so `glitchy I attack Phoenix with anal sex` counts if you saved `anal sex`. If it matches either of your two powers, it is canon. If it doesn't, glitchy calls it out and plays along. Ordinary chat that isn't claiming a power is left alone even when you tagged the bot. If you have no power saved, you'll be told to `$power add` one.
 
-- Aimed at another nick (`glitchy I attack Phoenix with anal sex`): glitchy narrates and credits **you** as the caster, for example `* End3r's anal sex slams into Phoenix...`. It does not perform your cast itself.
+- Aimed at another nick (`glitchy I attack Phoenix with anal sex`): glitchy narrates and credits **you** as the caster, as a normal line (`End3r's anal sex slams into Phoenix...`) or a `/me` that starts with a verb (`* glitchy watches End3r's anal sex slam into Phoenix...`). It does not perform your cast itself, and it will not `/me End3r's ...` (that would read as `* glitchy End3r's ...`).
 - Aimed at glitchy (`glitchy I hit you with a kamehameha`, or a `/me` that targets the bot): glitchy reacts in first person — takes the hit or retaliates. `you` means the bot, not you.
 
 ```
@@ -92,7 +92,7 @@ Once the line is addressed, glitchy checks the claim against your saved powers. 
 <End3r> $power add super fart
 <glitchy> Added canon power 1/2: super fart
 <SoulCareer> glitchy I cast fireball at Golden1
-<glitchy> * SoulCareer's fireball turns Golden1's eyebrows into a memory; Golden1 stop-drop-and-rolls into the snack table
+<glitchy> SoulCareer's fireball turns Golden1's eyebrows into a memory; Golden1 stop-drop-and-rolls into the snack table
 * SoulCareer casts fireball at Golden1 and glitchy
 <glitchy> * staggers from SoulCareer's fireball, then flings a spark back
 <End3r> glitchy I hit you with super fart

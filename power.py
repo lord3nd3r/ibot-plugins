@@ -851,10 +851,12 @@ _BARE_CAST_ACTION = re.compile(r'^(?:' + _BARE_CAST_VERBS + r')\b', re.I)
 
 
 def credit_caster_in_reply(reply, speaker, bot_nick=None, power=None, text=None) -> str:
-    """If a /me starts as if the bot is casting, credit the speaker instead.
+    """Credit the speaker on a third-party cast without a /me that starts with Nick's.
 
-    2026-12-03 21:12 Central #Canada: ACTION rams anal sex straight into Phoenix...
-    rendered as '* glitchy rams anal sex...'.
+    A bare-verb ACTION ('rams anal sex...') makes the bot look like the caster.
+    An ACTION that starts with 'End3r's ...' renders as '* glitchy End3r's ...'.
+    Prefer a normal line ('End3r's anal sex slams into Boliver...') or a /me that
+    starts with a verb ('ACTION watches End3r's ...'). Never 'ACTION <Nick>'s'.
     """
     if not reply or not speaker:
         return reply or ''
@@ -868,13 +870,15 @@ def credit_caster_in_reply(reply, speaker, bot_nick=None, power=None, text=None)
     body = body.lstrip()
     if not body:
         return reply
-    if re.match(rf'(?:watches|sees|narrates)\s+{re.escape(who)}\b', body, re.I):
-        return reply
-    if re.match(rf'{re.escape(who)}(?:\'s|’s|\b)', body, re.I):
-        return reply
+    # Good /me: '* glitchy watches End3r's ...'
+    if re.match(rf'(?:watches|sees|narrates)\s+' + re.escape(who) + r'\b', body, re.I):
+        return ('ACTION ' + body) if act else reply
+    # Already a normal line starting with the caster, or an ACTION <Nick>'s
+    # that must be flattened to PRIVMSG so it is not '* glitchy End3r's'.
+    if re.match(re.escape(who) + r"(?:'s|’s|\b)", body, re.I):
+        return body
     if not _BARE_CAST_ACTION.match(body):
         return reply
-    rewritten = body
     if power:
         needle = str(power).strip()
         m = re.match(
@@ -884,13 +888,8 @@ def credit_caster_in_reply(reply, speaker, bot_nick=None, power=None, text=None)
         )
         if m:
             verb, rest = m.group(1), m.group(2)
-            rewritten = f"{who}'s {needle} {verb.lower()}{rest}"
-        else:
-            rewritten = f"{who} {body}"
-    else:
-        rewritten = f"{who} {body}"
-    return ('ACTION ' + rewritten) if act else rewritten
-
+            return f"{who}'s {needle} {verb.lower()}{rest}"
+    return f"{who} {body}"
 
 
 def nicks_named_in(text, candidates: dict) -> list:
@@ -1064,11 +1063,12 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
         "result in 1-2 short IRC lines (a 1-2 line result is fine even if other instructions prefer "
         "a single line). Name the power using its saved wording, describe a creative effect that "
         "fits that exact power, and include the target's reaction. Name the caster (the speaker); "
-        "you are the narrator, never the one performing their power. Prefer starting the reply with "
-        "ACTION and a space (a /me), but the ACTION body must credit the caster in the opening "
-        "(for example ACTION End3r's fireball hits Pomni, or ACTION watches End3r's fireball ...). "
-        "Never start an ACTION with a bare verb such as rams, slams, unleashes, or fires that makes "
-        "the /me read as if you are using their power. Vary the wording from earlier casts in this channel. "
+        "you are the narrator, never the one performing their power. Prefer a normal IRC line that "
+        "starts with the caster (for example End3r's fireball hits Pomni ...). If you use ACTION "
+        "(a /me), start with a verb such as watches (ACTION watches End3r's fireball ...). "
+        "Never start an ACTION with the caster's nick or a possessive (never ACTION End3r's ...), "
+        "and never start an ACTION with a bare verb such as rams, slams, unleashes, or fires that "
+        "makes the /me read as if you are using their power. Vary the wording from earlier casts in this channel. "
         "NEVER use a generic or repeated template, including: 'your power hits X', 'power connects with X', "
         "'X blasts Y', 'power nails/strikes/tags X', 'tags X with a wink', 'playful wink', or 'cheeky wink'. "
         "Preserve the exact capitalization of nicks as written in this note and in the user's message. "
@@ -1143,8 +1143,9 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
             f"You are only the narrator. Never perform {who}'s power yourself, and never write an ACTION "
             f"that reads as if you ({me}) are the one ramming, slamming, unleashing, or firing it "
             f"(a bad reply is: ACTION rams anal sex straight into {tgt}...). "
-            f"If you use ACTION, credit {who} in the opening, e.g. "
-            f"ACTION {who}'s anal sex slams into {tgt}... or ACTION watches {who}'s power hit {tgt}."
+            f"Prefer a normal line: {who}'s anal sex slams into {tgt}... "
+            f"If you use ACTION, start with a verb, e.g. ACTION watches {who}'s anal sex slam into {tgt}... "
+            f"Never start an ACTION with {who} or {who}'s (a bad /me is: ACTION {who}'s anal sex slams into {tgt}...)."
         )
     lines = [rule]
     for disp in subjects:
