@@ -215,6 +215,64 @@ class PowerLibTests(unittest.TestCase):
         self.assertFalse(pw.message_targets_bot('glitchy I attack Golden1 with anal sex.', 'glitchy'))
         self.assertFalse(pw.message_targets_bot('glitchy friendly fire?', 'glitchy'))
 
+    def test_match_saved_power_phrase_and_valid_cast_note(self):
+        """2026-12-03 20:20 Central: 'I attack you with anal sex' was refused though it was saved."""
+        powers = ['fire', 'anal sex']
+        self.assertEqual(
+            pw.match_saved_power('glitchy I attack you with anal sex', powers, 'glitchy', 'End3r'),
+            'anal sex',
+        )
+        self.assertEqual(
+            pw.match_saved_power('I attack you with anal sex', powers, 'glitchy', 'End3r'),
+            'anal sex',
+        )
+        self.assertEqual(
+            pw.match_saved_power('glitchy I cast fire at Golden1', powers, 'glitchy', 'End3r'),
+            'fire',
+        )
+        # word boundaries: 'fire' is not a hit inside 'fireball'
+        self.assertIsNone(pw.match_saved_power('I cast fireball at Pomni', ['fire'], 'glitchy', 'End3r'))
+        self.assertIsNone(pw.match_saved_power('i typod on glitchy', powers, 'glitchy', 'End3r'))
+        # longer phrase wins
+        self.assertEqual(
+            pw.match_saved_power('I hit you with anal sex', ['sex', 'anal sex'], 'glitchy', 'End3r'),
+            'anal sex',
+        )
+        pw.set_channel_enabled(self.bot, '#cy', True)
+        pw.add_power(self.bot, 'End3r', 'fire', account='end3r')
+        pw.add_power(self.bot, 'End3r', 'anal sex', account='end3r')
+        self.bot.users = {
+            'End3r': FakeUser('End3r', account='end3r'),
+            'glitchy': FakeUser('glitchy'),
+        }
+        note = pw.prompt_note(
+            self.bot, trig('End3r', account='end3r'),
+            'glitchy I attack you with anal sex', 'End3r', 'glitchy',
+        )
+        self.assertIn("VALID CANON CAST: End3r is using their saved power 'anal sex'", note)
+        self.assertIn("never reply 'not your power'", note)
+        self.assertIn('End3r: fire; anal sex', note)
+        self.assertIn('SELF-TARGET: the caster is End3r', note)
+        self.assertNotIn('NOT A MATCH:', note)
+        # nick-only storage (live End3r entry has account: null) still matches
+        pw.reset_for_tests()
+        pw.load(self.bot)
+        pw.set_channel_enabled(self.bot, '#cy', True)
+        pw.add_power(self.bot, 'End3r', 'fire')
+        pw.add_power(self.bot, 'End3r', 'anal sex')
+        note = pw.prompt_note(
+            self.bot, trig('End3r'),  # no account on the trigger
+            'glitchy I attack you with anal sex', 'End3r', 'glitchy',
+        )
+        self.assertIn("VALID CANON CAST: End3r is using their saved power 'anal sex'", note)
+        miss = pw.prompt_note(
+            self.bot, trig('End3r'),
+            'glitchy I attack you with kamehameha', 'End3r', 'glitchy',
+        )
+        self.assertIn('NOT A MATCH', miss)
+        self.assertIn('does not match either of their saved powers (fire; anal sex)', miss)
+        self.assertNotIn('VALID CANON CAST:', miss)
+
     def test_prompt_note_self_target_and_non_cast(self):
         pw.set_channel_enabled(self.bot, '#cy', True)
         pw.add_power(self.bot, 'Neo_Nemesis', 'Kamehameha')
@@ -305,7 +363,9 @@ class PowerLibTests(unittest.TestCase):
         self.assertIn('do not go graphic', note)
         self.assertNotIn('go fully explicit and savage', note)
         self.assertIn('anything involving minors', note)
-        self.assertIn('If it matches neither power, call it out playfully', note)
+        self.assertIn('VALID CANON CAST', note)
+        self.assertIn("End3r is using their saved power 'cast fireball'", note)
+        self.assertIn('Trust the VALID CANON CAST or NOT A MATCH verdict', note)
         self.assertIn('End3r: cast fireball; super fart', note)
         self.assertIn('Golden1: laser eyes', note)
         self.assertNotIn('Weasel', note)

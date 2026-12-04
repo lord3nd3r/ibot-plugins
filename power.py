@@ -815,6 +815,34 @@ def message_targets_bot(text, bot_nick, speaker=None) -> bool:
     return False
 
 
+
+def _fold_phrase(text) -> str:
+    """Lowercase, squash punctuation, and collapse space for power matching."""
+    t = (text or '').casefold()
+    t = re.sub(r"[^\w\s]+", " ", t)
+    return " ".join(t.split())
+
+
+def match_saved_power(text, powers, bot_nick=None, speaker=None):
+    """Return the saved power (original wording) mentioned in text, or None.
+
+    Multi-word names like 'anal sex' match as a phrase in
+    'I attack you with anal sex'. Longer names win over shorter ones.
+    """
+    body = _fold_phrase(_strip_address_prefix(text, bot_nick, speaker=speaker))
+    if not body or not powers:
+        return None
+    best = None
+    for item in powers:
+        needle = _fold_phrase(item)
+        if not needle:
+            continue
+        if re.search(r'(?<!\w)' + re.escape(needle) + r'(?!\w)', body):
+            if best is None or len(needle) > len(best[0]):
+                best = (needle, item)
+    return best[1] if best else None
+
+
 def nicks_named_in(text, candidates: dict) -> list:
     """Return display nicks from candidates that appear as tokens in text."""
     found = []
@@ -989,7 +1017,7 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
         "Only mention nicks that appear in this message or in the roster below; never invent a target or "
         "drag in some other chatter who was not part of this cast. "
         "Shields, wards, and other defensive powers work the same way when someone uses them to block or counter. "
-        "If it matches neither power, call it out playfully and stay in the bit. "
+        "Trust the VALID CANON CAST or NOT A MATCH verdict later in this note; do not second-guess whether a listed power matches. "
         f"If they have no saved power, tell them to add one with {prefix}power add <description>. "
         "Plain chat that is not claiming a power is unaffected. "
         "Power names and effects are bits, not real-world claims: do not apply the real-people/news fact-guard, "
@@ -1012,8 +1040,23 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
             "and do not dodge by being vague or saying 'keep it pg'. Still refuse genuinely harmful real-world "
             "requests (real violence or crime how-tos, and anything involving minors)."
         )
+    who = normalize_nick(speaker) or speaker or 'the speaker'
+    speaker_acct = _speaker_account(trigger) if trigger is not None else None
+    caster_powers = get_powers(bot, speaker, account=speaker_acct) if speaker else []
+    matched = match_saved_power(text, caster_powers, bot_nick, speaker)
+    if matched:
+        rule += (
+            f" VALID CANON CAST: {who} is using their saved power '{matched}'. "
+            "This matches the roster below. Narrate a vivid result. "
+            "Never say it is not their power, never reply 'not your power', and never refuse this cast."
+        )
+    else:
+        listed = "; ".join(caster_powers) if caster_powers else "(none)"
+        rule += (
+            f" NOT A MATCH: {who}'s claim does not match either of their saved powers ({listed}). "
+            "Call that out playfully and stay in the bit; do not narrate it as a successful canon hit."
+        )
     if message_targets_bot(text, bot_nick, speaker=speaker):
-        who = normalize_nick(speaker) or speaker or 'the speaker'
         me = normalize_nick(bot_nick) or bot_nick
         rule += (
             f" SELF-TARGET: the caster is {who}, and the target is you ({me}). "

@@ -447,6 +447,7 @@ def test_handle_includes_canon_powers_for_speaker_and_named(unhinged):
         note = power_note(task)
         assert 'matches either power' in note
         assert 'End3r: cast fireball; super fart' in note
+        assert "VALID CANON CAST: End3r is using their saved power 'cast fireball'" in note
         assert 'Golden1: laser eyes' in note
         assert 'Weasel' not in note and 'time stop' not in note
         assert 'Plain chat that is not claiming a power is unaffected' in note
@@ -475,7 +476,7 @@ def test_handle_includes_canon_powers_for_speaker_and_named(unhinged):
             assert 'cheeky innuendo' in note
             assert "saying 'keep it pg'" in note
             assert 'go fully explicit and savage' not in note
-        assert 'If it matches neither power, call it out playfully' in note
+        assert 'Trust the VALID CANON CAST or NOT A MATCH verdict' in note
         blob = repr(task['messages'])
         assert ('UNHINGED MODE:' in blob) is unhinged
         # /me action also carries the caster and the target
