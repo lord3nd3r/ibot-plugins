@@ -424,22 +424,60 @@ def _upsert_entry(bot, *, nick, account=None, powers_list, display=None):
     return key
 
 
-def add_power(bot, nick, description, account=None, display=None):
-    """Add a power. Returns ('ok', text), ('dup', text), ('full', list), or ('bad', reason)."""
+def parse_add_spec(description):
+    """Split `$power add` arguments.
+
+    Returns (slot, desc, need_usage). slot is 1 or 2, or None for a normal append.
+    A bare `$power add 1` / `$power add 2` sets need_usage (do not save the number).
+    """
+    raw = (description or '').strip()
+    if not raw:
+        return None, '', True
+    parts = raw.split(None, 1)
+    if parts[0] in ('1', '2'):
+        if len(parts) < 2 or not sanitize_power(parts[1]):
+            return int(parts[0]), '', True
+        return int(parts[0]), parts[1], False
+    return None, raw, False
+
+
+def add_power(bot, nick, description, account=None, display=None, slot=None):
+    """Add a power, or replace a 1-based slot.
+
+    Returns ('ok', text), ('replaced', text), ('dup', text), ('full', list),
+    or ('bad', reason).
+    """
     text = sanitize_power(description)
     if not text:
         return 'bad', 'empty'
     if len(text) > MAX_LEN:
         return 'bad', 'long'
-    current = get_powers(bot, nick, account=account)
+    if slot is not None and slot not in (1, 2):
+        return 'bad', 'slot'
+    current = list(get_powers(bot, nick, account=account))
     fold = text.casefold()
-    if any(p.casefold() == fold for p in current):
+    if slot is None:
+        if any(p.casefold() == fold for p in current):
+            return 'dup', text
+        if len(current) >= MAX_POWERS:
+            return 'full', current
+        current.append(text)
+        _upsert_entry(bot, nick=nick, account=account, powers_list=current, display=display or nick)
+        return 'ok', text
+    idx = slot - 1
+    if any(i != idx and p.casefold() == fold for i, p in enumerate(current)):
         return 'dup', text
-    if len(current) >= MAX_POWERS:
-        return 'full', current
-    current.append(text)
+    if idx < len(current) and current[idx].casefold() == fold:
+        return 'dup', text
+    replaced = None
+    if idx < len(current):
+        replaced = current[idx]
+        current[idx] = text
+    else:
+        # Slot past the end: append (empty list + slot 2 still becomes power 1).
+        current.append(text)
     _upsert_entry(bot, nick=nick, account=account, powers_list=current, display=display or nick)
-    return 'ok', text
+    return ('replaced', text) if replaced else ('ok', text)
 
 
 def remove_power(bot, nick, selector, account=None, display=None):
@@ -499,33 +537,69 @@ def _known_displays(bot) -> dict:
     return out
 
 
+def _better_display(old, new) -> str:
+    """Prefer a mixed-case form over an all-lowercase copy of the same nick."""
+    if not new:
+        return old or ''
+    if not old:
+        return new
+    if normalize_key(old) != normalize_key(new):
+        return old
+    if old.islower() and not new.islower():
+        return new
+    if new.islower() and not old.islower():
+        return old
+    return old
+
+
+def _iter_user_displays(container):
+    """Yield display nicks from a users mapping (keys and User.nick values)."""
+    if not container:
+        return
+    items = []
+    try:
+        items.extend(list(container))
+    except Exception:
+        pass
+    try:
+        if hasattr(container, 'values'):
+            items.extend(list(container.values()))
+    except Exception:
+        pass
+    for n in items:
+        if n is None or isinstance(n, (dict, list, tuple, set)):
+            continue
+        nick = getattr(n, 'nick', None)
+        if nick:
+            yield normalize_nick(str(nick))
+        else:
+            yield normalize_nick(str(n))
+
+
 def _channel_nicks(bot, channel) -> dict:
     """lower-nick -> display nick currently in the channel or user list."""
     out = {}
 
     def add(n):
-        disp = normalize_nick(str(n))
+        disp = normalize_nick(str(n) if not hasattr(n, 'nick') else str(n.nick or n))
         key = normalize_key(disp)
         if key:
-            out[key] = disp
+            out[key] = _better_display(out.get(key), disp)
 
     if bot is None:
         return out
-    users = getattr(bot, 'users', None)
-    if users:
-        try:
-            for n in list(users):
-                add(n)
-        except Exception:
-            pass
+    try:
+        for disp in _iter_user_displays(getattr(bot, 'users', None)):
+            add(disp)
+    except Exception:
+        pass
     if channel:
         try:
             channels = getattr(bot, 'channels', None) or {}
             chan = channels.get(channel) or channels.get(str(channel).lower())
             chan_users = getattr(chan, 'users', None) if chan is not None else None
-            if chan_users:
-                for n in list(chan_users):
-                    add(n)
+            for disp in _iter_user_displays(chan_users):
+                add(disp)
         except Exception:
             pass
     return out
@@ -673,7 +747,8 @@ def nicks_named_in(text, candidates: dict) -> list:
         key = normalize_key(token)
         if key and key in candidates and key not in seen:
             seen.add(key)
-            found.append(candidates[key])
+            typed = normalize_nick(token)
+            found.append(_better_display(candidates[key], typed))
     return found
 
 
@@ -727,13 +802,27 @@ def restore_nick_casing(text, displays) -> str:
     items.sort(key=lambda n: (-len(n), n))
     out = text
     for disp in items:
-        out = re.sub(
-            rf'(?<![{_NICK_CHAR}])' + re.escape(disp) + rf'(?![{_NICK_CHAR}])',
-            disp,
-            out,
-            flags=re.IGNORECASE,
-        )
+        try:
+            out = re.sub(
+                rf'(?<![{_NICK_CHAR}])' + re.escape(disp) + rf'(?![{_NICK_CHAR}])',
+                disp,
+                out,
+                flags=re.IGNORECASE,
+            )
+        except re.error:
+            continue
     return out
+
+
+def _tokens_from_text(text):
+    """Yield nick-shaped tokens from a message, dropping a trailing possessive."""
+    for raw in (text or '').split():
+        token = raw.strip('.,:;!?"()*')
+        if token.endswith("'s") or token.endswith('’s'):
+            token = token[:-2]
+        token = normalize_nick(token)
+        if token:
+            yield token
 
 
 def restore_nicks_in_reply(bot, trigger, reply, text, speaker, bot_nick=None, extra_nicks=None) -> str:
@@ -741,10 +830,52 @@ def restore_nicks_in_reply(bot, trigger, reply, text, speaker, bot_nick=None, ex
     if not reply:
         return reply or ''
     channel = getattr(trigger, 'sender', None) if trigger is not None else None
-    displays = list(collect_subjects(bot, trigger, text, speaker, bot_nick, extra_nicks=extra_nicks) or [])
-    for src in (_channel_nicks(bot, channel), _known_displays(bot)):
-        displays.extend(src.values())
-    return restore_nick_casing(reply, displays)
+    chosen = {}
+
+    def add(n):
+        disp = normalize_nick(str(n) if n is not None else '')
+        key = normalize_key(disp)
+        if not key:
+            return
+        chosen[key] = _better_display(chosen.get(key), disp)
+
+    try:
+        for disp in collect_subjects(bot, trigger, text, speaker, bot_nick, extra_nicks=extra_nicks) or []:
+            add(disp)
+    except Exception:
+        pass
+    add(speaker)
+    add(getattr(trigger, 'nick', None) if trigger is not None else None)
+    add(bot_nick)
+    for n in extra_nicks or []:
+        add(n)
+    try:
+        for disp in _channel_nicks(bot, channel).values():
+            add(disp)
+    except Exception:
+        pass
+    try:
+        for disp in _known_displays(bot).values():
+            add(disp)
+    except Exception:
+        pass
+    # Casing as typed in the user's message wins over an all-lowercase roster.
+    # Only use tokens that already look like known nicks, or that aren't a
+    # plain lowercase word (so "kamehameha" is not treated as a nick).
+    for tok in _tokens_from_text(text):
+        key = normalize_key(tok)
+        if key in chosen or (tok and (not tok.islower() or any(c in tok for c in '-_') or any(ch.isdigit() for ch in tok))):
+            add(tok)
+    try:
+        return restore_nick_casing(reply, chosen.values())
+    except Exception:
+        out = reply
+        for disp in chosen.values():
+            try:
+                out = restore_nick_casing(out, [disp])
+            except Exception:
+                continue
+        return out
 
 
 def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, unhinged=False) -> str:
@@ -965,8 +1096,8 @@ def _resolve_target(bot, trigger, nick):
     return display, account
 
 
-def _add_and_reply(bot, trigger, nick, description, account=None, mine=False):
-    status, payload = add_power(bot, nick, description, account=account, display=nick)
+def _add_and_reply(bot, trigger, nick, description, account=None, mine=False, slot=None):
+    status, payload = add_power(bot, nick, description, account=account, display=nick, slot=slot)
     p = _prefix(bot)
     if status == 'bad' and payload == 'empty':
         bot.reply(f"That power is empty. Try {p}power add <description>.")
@@ -992,11 +1123,16 @@ def _add_and_reply(bot, trigger, nick, description, account=None, mine=False):
             )
         return
     items = get_powers(bot, nick, account=account)
-    slot = f"{len(items)}/{MAX_POWERS}"
+    try:
+        n = items.index(payload) + 1
+    except ValueError:
+        n = len(items)
+    slot_s = f"{n}/{MAX_POWERS}"
+    verb = 'Set' if status == 'replaced' else 'Added'
     if mine:
-        bot.reply(f"Added canon power {slot}: {payload}")
+        bot.reply(f"{verb} canon power {slot_s}: {payload}")
     else:
-        bot.reply(f"Added canon power {slot} for {nick}: {payload}")
+        bot.reply(f"{verb} canon power {slot_s} for {nick}: {payload}")
 
 
 def _remove_and_reply(bot, trigger, nick, selector, account=None, mine=False):
@@ -1104,10 +1240,14 @@ def cmd_power(bot, trigger):
         return
 
     if verb in ('add', 'set'):
-        if not rest:
-            bot.reply(f"Usage: {p}power add <description>")
+        slot, desc, need_usage = parse_add_spec(rest)
+        if need_usage:
+            bot.reply(f"Usage: {p}power add <description> or {p}power add <1|2> <description>")
             return
-        _add_and_reply(bot, trigger, trigger.nick, rest, account=_speaker_account(trigger), mine=True)
+        _add_and_reply(
+            bot, trigger, trigger.nick, desc,
+            account=_speaker_account(trigger), mine=True, slot=slot,
+        )
         return
 
     if verb in ('addfor', 'setfor'):
@@ -1116,14 +1256,18 @@ def cmd_power(bot, trigger):
             return
         bits = rest.split(None, 1)
         if len(bits) < 2:
-            bot.reply(f"Usage: {p}power addfor <nick> <description>")
+            bot.reply(f"Usage: {p}power addfor <nick> <description> or {p}power addfor <nick> <1|2> <description>")
             return
         target, desc = bits[0], bits[1]
         if not _NICK_RE.match(target.rstrip(',:')):
             bot.reply("That doesn't look like a valid nick.")
             return
+        slot, desc, need_usage = parse_add_spec(desc)
+        if need_usage:
+            bot.reply(f"Usage: {p}power addfor <nick> <description> or {p}power addfor <nick> <1|2> <description>")
+            return
         display, account = _resolve_target(bot, trigger, target.rstrip(',:'))
-        _add_and_reply(bot, trigger, display, desc, account=account, mine=False)
+        _add_and_reply(bot, trigger, display, desc, account=account, mine=False, slot=slot)
         return
 
     if verb == 'remove':

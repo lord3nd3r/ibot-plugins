@@ -988,6 +988,24 @@ def test_coerce_action_reply_leaves_plain_text(ai, raw):
     assert ok is False
 
 
+def test_coerce_action_reply_strips_leading_speaker_nick(ai):
+    """2026-12-03 #Cyberspace: * glitchy neo_nemesis blasts end3r ..."""
+    assert ai._coerce_action_reply(
+        'ACTION neo_nemesis blasts end3r with 1 Kamehameha',
+        'glitchy', extra_nicks=['Neo_Nemesis'],
+    ) == (True, 'blasts end3r with 1 Kamehameha')
+    assert ai._coerce_action_reply(
+        'ACTION Neo_Nemesis blasts End3r with 1 Kamehameha',
+        'glitchy', extra_nicks=['Neo_Nemesis'],
+    ) == (True, 'blasts End3r with 1 Kamehameha')
+    # Do not strip possessives.
+    assert ai._strip_leading_action_nicks("End3r's fireball hits Pomni", 'End3r') == "End3r's fireball hits Pomni"
+    assert ai._coerce_action_reply("ACTION End3r's fireball hits Pomni", 'glitchy', extra_nicks=['End3r']) == (
+        True, "End3r's fireball hits Pomni",
+    )
+    assert ai._coerce_action_reply('ACTION glitchy waves', 'glitchy') == (True, 'waves')
+
+
 def test_send_turns_star_action_into_ctcp_action(ai, stateful_ai_bot):
     bot = stateful_ai_bot
     said, acted = [], []

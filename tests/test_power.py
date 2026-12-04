@@ -89,6 +89,25 @@ class PowerLibTests(unittest.TestCase):
         self.assertEqual(cur, ['cast fireball', 'laser eyes'])
         self.assertEqual(pw.get_powers(self.bot, 'end3r'), ['cast fireball', 'laser eyes'])
 
+    def test_parse_add_spec_and_slot_replace_when_full(self):
+        self.assertEqual(pw.parse_add_spec('2'), (2, '', True))
+        self.assertEqual(pw.parse_add_spec('1'), (1, '', True))
+        self.assertEqual(pw.parse_add_spec(''), (None, '', True))
+        self.assertEqual(pw.parse_add_spec('1 Kamehameha'), (1, 'Kamehameha', False))
+        self.assertEqual(pw.parse_add_spec('Kamehameha'), (None, 'Kamehameha', False))
+        pw.add_power(self.bot, 'Neo_Nemesis', '2')
+        pw.add_power(self.bot, 'Neo_Nemesis', '1')
+        st, text = pw.add_power(self.bot, 'Neo_Nemesis', 'Kamehameha', slot=1)
+        self.assertEqual((st, text), ('replaced', 'Kamehameha'))
+        self.assertEqual(pw.get_powers(self.bot, 'Neo_Nemesis'), ['Kamehameha', '1'])
+        st, text = pw.add_power(self.bot, 'Neo_Nemesis', 'Kikoho', slot=2)
+        self.assertEqual((st, text), ('replaced', 'Kikoho'))
+        self.assertEqual(pw.get_powers(self.bot, 'Neo_Nemesis'), ['Kamehameha', 'Kikoho'])
+        # append still refused when full and no slot
+        st, cur = pw.add_power(self.bot, 'Neo_Nemesis', 'instant transmission')
+        self.assertEqual(st, 'full')
+        self.assertEqual(cur, ['Kamehameha', 'Kikoho'])
+
     def test_rejects_empty_too_long_and_duplicate(self):
         self.assertEqual(pw.add_power(self.bot, 'End3r', '   \x02  ')[0], 'bad')
         self.assertEqual(pw.add_power(self.bot, 'End3r', 'x' * 61)[0], 'bad')
@@ -282,6 +301,47 @@ class PowerLibTests(unittest.TestCase):
             'Golden1', 'glitchy', extra_nicks=['pomni', 'mike-420'],
         )
         self.assertEqual(fixed, 'power tags Pomni and Mike-420')
+        # 2026-12-03 19:47-19:52 #Cyberspace: underscores, possessives, digits.
+        self.assertEqual(
+            pw.restore_nick_casing(
+                'fireball chars neo_nemesis into a smoking irc bot husk.',
+                ['Neo_Nemesis'],
+            ),
+            'fireball chars Neo_Nemesis into a smoking irc bot husk.',
+        )
+        self.assertEqual(
+            pw.restore_nick_casing(
+                "anal sex slams golden1's mind shield into dripping overload.",
+                ['Golden1'],
+            ),
+            "anal sex slams Golden1's mind shield into dripping overload.",
+        )
+        # Lowercased user-list keys still yield User.nick casing; message tokens help.
+        self.bot.users = {'neo_nemesis': FakeUser('Neo_Nemesis'), 'end3r': FakeUser('End3r')}
+        self.bot.channels = {'#cy': FakeChannel({
+            'neo_nemesis': FakeUser('Neo_Nemesis'),
+            'end3r': FakeUser('End3r'),
+        })}
+        fixed = pw.restore_nicks_in_reply(
+            self.bot, trig('Neo_Nemesis'),
+            'ACTION neo_nemesis blasts end3r with 1 Kamehameha',
+            'glitchy: I hit End3r with kamehameha',
+            'Neo_Nemesis', 'glitchy',
+        )
+        self.assertEqual(
+            fixed,
+            'ACTION Neo_Nemesis blasts End3r with 1 Kamehameha',
+        )
+        # No roster at all: casing as typed in the user message is enough.
+        self.bot.users = {}
+        self.bot.channels = {}
+        fixed = pw.restore_nicks_in_reply(
+            self.bot, trig('End3r'),
+            'fireball chars neo_nemesis into ash.',
+            'glitchy I cast fireball at Neo_Nemesis',
+            'End3r', 'glitchy',
+        )
+        self.assertEqual(fixed, 'fireball chars Neo_Nemesis into ash.')
 
 
 class PowerCommandTests(unittest.TestCase):
@@ -325,6 +385,26 @@ class PowerCommandTests(unittest.TestCase):
         self.assertIn('2. two', msgs[0])
         # still only two stored
         self.assertEqual(pw.get_powers(self.bot, 'End3r'), ['one', 'two'])
+
+    def test_add_bare_slot_number_is_usage_not_a_power(self):
+        msgs = self.run_cmd('Neo_Nemesis', 'add 2')
+        self.assertTrue(msgs and 'Usage:' in msgs[0] and '<1|2>' in msgs[0])
+        self.assertEqual(pw.get_powers(self.bot, 'Neo_Nemesis'), [])
+        msgs = self.run_cmd('Neo_Nemesis', 'add 1')
+        self.assertTrue(msgs and 'Usage:' in msgs[0])
+        self.assertEqual(pw.get_powers(self.bot, 'Neo_Nemesis'), [])
+
+    def test_add_slot_sets_or_replaces_when_full(self):
+        msgs = self.run_cmd('Neo_Nemesis', 'add 1 Kamehameha')
+        self.assertEqual(msgs, ['Added canon power 1/2: Kamehameha'])
+        self.run_cmd('Neo_Nemesis', 'add filler')
+        self.assertEqual(pw.get_powers(self.bot, 'Neo_Nemesis'), ['Kamehameha', 'filler'])
+        msgs = self.run_cmd('Neo_Nemesis', 'add 1 Super Kamehameha')
+        self.assertEqual(msgs, ['Set canon power 1/2: Super Kamehameha'])
+        self.assertEqual(pw.get_powers(self.bot, 'Neo_Nemesis'), ['Super Kamehameha', 'filler'])
+        msgs = self.run_cmd('Neo_Nemesis', 'add 2 Kikoho')
+        self.assertEqual(msgs, ['Set canon power 2/2: Kikoho'])
+        self.assertEqual(pw.get_powers(self.bot, 'Neo_Nemesis'), ['Super Kamehameha', 'Kikoho'])
 
     def test_show_other_and_single_token_is_lookup(self):
         self.run_cmd('Golden1', 'add laser eyes')

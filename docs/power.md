@@ -28,6 +28,7 @@ ai-multi includes the relevant powers in its prompt (the speaker, plus any nicks
 |---------|-------------|
 | `$power` | Show your saved powers |
 | `$power add <description>` | Add a power (max 2, 60 characters; control codes are stripped) |
+| `$power add <1\|2> <description>` | Set or replace that slot, even if you already have two powers |
 | `$power <nick>` | Show someone else's powers |
 | `$power show <nick>` | Same as `$power <nick>` |
 | `$power list` | List who has powers (people in the channel first; 1–2 IRC lines) |
@@ -35,11 +36,11 @@ ai-multi includes the relevant powers in its prompt (the speaker, plus any nicks
 | `$power clear` | Remove all of yours |
 | `$power help` | Reply with a link to this guide (aliases: `$power ?`, `$power commands`). Notes if powers are off in the channel. |
 | `$power on` / `$power off` | Enable or disable powers in this channel (channel ops and bot admins). Off by default. |
-| `$power addfor <nick> <description>` | **Admin:** add a power for someone else |
+| `$power addfor <nick> <description>` | **Admin:** add a power for someone else (also `$power addfor <nick> <1\|2> <description>`) |
 | `$power removefor <nick> <n\|description>` | **Admin:** remove one of theirs |
 | `$power clear <nick>` | **Admin:** remove all of theirs |
 
-A single word after `$power` is a nick lookup, not a set — unless it is a reserved word. Reserved: `add`, `remove`, `clear`, `show`, `list`, `help`, `?`, `commands`, `on`, `off`, and the admin forms. To add a power, use `$power add`. If you type `$power fart` and no one named fart is in the channel or the power list, glitchy will say so and suggest `$power add fart`. Adding a third power is refused, with a reminder of how to `$power remove` one first.
+A single word after `$power` is a nick lookup, not a set — unless it is a reserved word. Reserved: `add`, `remove`, `clear`, `show`, `list`, `help`, `?`, `commands`, `on`, `off`, and the admin forms. To add a power, use `$power add`. If you type `$power fart` and no one named fart is in the channel or the power list, glitchy will say so and suggest `$power add fart`. Adding a third power is refused, with a reminder of how to `$power remove` one first. To overwrite a slot instead, use `$power add 1 <description>` or `$power add 2 <description>` (this works even when both slots are full). A bare `$power add 1` or `$power add 2` is usage help — it does not save `1` or `2` as a power.
 
 Powers are **off by default** in every channel. While a channel is off, `$power add` / `remove` / `show` / `list` and the other management commands reply that powers are off (you can still manage them in PM). `$power help` still replies with this guide and notes if the channel is off. glitchy only treats powers as canon in channels that are on. State is stored in `powers.json` and survives `$reload` / `$rehash`.
 
@@ -54,6 +55,8 @@ Describe it in your own words — anything that fits in 60 characters. Some idea
 - `$power add teleport`
 - `$power add cast fireball`
 - `$power add super fart`
+- `$power add 1 Kamehameha` — set or replace slot 1
+- `$power add 2 Kikoho` — set or replace slot 2
 
 You can have two. After that, `$power remove 1` (or `$power remove fire breath`) frees a slot.
 

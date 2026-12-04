@@ -1734,11 +1734,38 @@ _ACTION_REPLY_PATTERNS = (
 _ACTION_NICK_PREFIX_RE = re.compile(r'^[A-Za-z0-9_\[\]\\`^{}|-]{1,32}[:,]\s+(?=(?:ACTION\s|/me\s|\*|_\s*' + _ACT_WORD + r'|[\[(<{]))', re.I)
 
 
-def _coerce_action_reply(text, bot_nick=None):
+def _strip_leading_action_nicks(body, *nicks):
+    """Drop a leading bot/speaker nick from a /me body.
+
+    Does not strip possessives like End3r's — the nick must be followed by
+    whitespace (or a colon/comma and whitespace).
+    """
+    text = body or ''
+    changed = True
+    while changed:
+        changed = False
+        for nick in nicks:
+            if not nick:
+                continue
+            stripped = re.sub(
+                r'^' + re.escape(str(nick)) + r'(?:[:,]|\b)\s+',
+                '',
+                text,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            if stripped != text:
+                text = stripped
+                changed = True
+    return text
+
+
+def _coerce_action_reply(text, bot_nick=None, extra_nicks=None):
     """(is_action, body) for a model reply that is written as an emote.
 
     A "nick: " the model put in front of the emote is dropped, and so is a
-    leading bot nick inside it ("*glitchy waves*" -> "waves").
+    leading bot nick inside it ("*glitchy waves*" -> "waves"), and a leading
+    speaker nick ("ACTION neo_nemesis blasts End3r" -> "blasts End3r").
     """
     t = (text or '').replace('\x01', '').strip()
     if not t:
@@ -1753,12 +1780,11 @@ def _coerce_action_reply(text, bot_nick=None):
         if tail:
             body = f"{body} {tail}"
         # nested wrappers: "/me *waves*", "ACTION *action waves*"
-        inner_ok, inner = _coerce_action_reply(body, bot_nick) if body != t2 else (False, body)
+        inner_ok, inner = _coerce_action_reply(body, bot_nick, extra_nicks) if body != t2 else (False, body)
         if inner_ok and inner:
             body = inner
         body = re.sub(r'^\*+\s*|\s*\*+$', '', body).strip() if body.count('*') == 2 and body.startswith('*') and body.endswith('*') else body
-        if bot_nick:
-            body = re.sub(r'^' + re.escape(str(bot_nick)) + r'\b[:,]?\s+', '', body, flags=re.I)
+        body = _strip_leading_action_nicks(body, bot_nick, *(extra_nicks or ()))
         if not body:
             return False, t
         return True, body
@@ -1774,7 +1800,7 @@ def send(bot, channel, text, *, stop_event=None):
     # CTCP \x01 bytes from the channel log; a bare \x01ACTION with no closing
     # byte shows up as a broken " ACTION" line.
     text = (text or '').replace('\x01', '')
-    is_action, _act_body = _coerce_action_reply(text)
+    is_action, _act_body = _coerce_action_reply(text, getattr(bot, 'nick', None))
     if is_action:
         text = _act_body
 
@@ -3947,7 +3973,9 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
             reply = _non_moo_action(_src)
         # "*action swaps the pizza*", "/me waves", "[action] ..." are emotes too:
         # send them as a real /me, never as "nick: *action ...*".
-        is_reply_action, _act_body = _coerce_action_reply(reply, bot_nick)
+        is_reply_action, _act_body = _coerce_action_reply(
+            reply, bot_nick, extra_nicks=[getattr(trigger, 'nick', None)],
+        )
         if is_reply_action:
             reply = f"ACTION {_act_body}"
         if is_action or is_reply_action:
@@ -4000,6 +4028,25 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
                 is_chimein=is_chimein,
             )
             return
+
+        # Restore nick casing again after action coerce / prefixes / intoxication,
+        # then drop a redundant leading speaker/bot nick on /me bodies.
+        try:
+            _src = getattr(trigger, 'plain', None) or (trigger.group(0) if trigger else '') or ''
+            _act_prefix = ''
+            _body = final_reply
+            if isinstance(final_reply, str) and final_reply.upper().startswith('ACTION '):
+                _act_prefix, _body = final_reply[:7], final_reply[7:]
+            _body = _restore_power_nick_casing(
+                bot, trigger, _body, _src, getattr(trigger, 'nick', ''), bot_nick,
+            )
+            if _act_prefix:
+                _body = _strip_leading_action_nicks(
+                    _body, bot_nick, getattr(trigger, 'nick', None),
+                )
+            final_reply = (_act_prefix + _body) if _act_prefix else _body
+        except Exception:
+            pass
 
         _log(bot).info('Grok reply -> %s (len=%d, review=%s, chimein=%s)', dest_channel, len(final_reply), review_mode, is_chimein)
         _send_t0 = time.time()
