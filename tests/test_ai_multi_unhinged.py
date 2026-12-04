@@ -460,10 +460,18 @@ def test_handle_includes_canon_powers_for_speaker_and_named(unhinged):
         assert 'Preserve the exact capitalization of nicks' in note
         assert 'never lowercase a nick' in note
         assert 'Mike-420' in note
+        assert 'Pomni' in note
+        assert "End3r's fireball turn Pomni's eyebrows" in note
+        assert 'tags X with a wink' in note
         assert 'Shields, wards, and other defensive powers' in note
-        assert 'cheeky innuendo' in note
-        assert "saying 'keep it pg'" in note
-        assert 'Unhinged mode: go fully explicit and savage' in note
+        if unhinged:
+            assert 'go fully explicit and savage' in note
+            assert 'cheeky innuendo' not in note
+            assert "saying 'keep it pg'" not in note
+        else:
+            assert 'cheeky innuendo' in note
+            assert "saying 'keep it pg'" in note
+            assert 'go fully explicit and savage' not in note
         assert 'If it matches neither power, call it out playfully' in note
         blob = repr(task['messages'])
         assert ('UNHINGED MODE:' in blob) is unhinged
@@ -474,12 +482,13 @@ def test_handle_includes_canon_powers_for_speaker_and_named(unhinged):
         assert 'SoulCareer: (none)' in note
         assert 'Golden1: laser eyes' in note
         assert 'Weasel' not in note
-        # a line that does not name Golden1 still has the speaker, not bystanders
+        # a line that does not name Golden1 still has the speaker, not bystanders.
+        # The few-shot examples mention Golden1/Pomni, so check the roster lines only.
         task = _task_for(b, 'glitchy hey there', nick='Talker0')
         note = power_note(task)
         assert 'Talker0: (none)' in note
-        assert 'Golden1' not in note
-        assert 'Weasel' not in note
+        assert 'Golden1: laser eyes' not in note
+        assert 'Weasel' not in note and 'time stop' not in note
     finally:
         pw.reset_for_tests()
         td.cleanup()
@@ -500,6 +509,126 @@ def test_handle_omits_canon_powers_when_channel_off():
         notes = [m.get('content', '') for m in task['messages']
                  if m.get('role') == 'system' and 'CANON POWERS:' in m.get('content', '')]
         assert notes == []
+    finally:
+        pw.reset_for_tests()
+        td.cleanup()
+
+
+
+def test_load_power_module_prefers_rehashed_ibot_plugin():
+    """$rehash reloads ibot_plugins.power but used to leave a stale sys.modules['power'] alias.
+
+    2026-12-03 19:10 Central #Cyberspace: after $rehash, casts still came back
+    'power nails pomni right on target' / 'power strikes pomni again' because
+    the CANON POWERS note was served from the pre-rehash module.
+    """
+    import sys
+    import types
+    stale = types.ModuleType('power')
+    stale.prompt_note = lambda *a, **k: (
+        "CANON POWERS: each chatter has up to two saved superpowers. "
+        "If it matches either power, treat it as canon and play along."
+    )
+    fresh = types.ModuleType('ibot_plugins.power')
+    fresh.prompt_note = lambda *a, **k: (
+        "CANON POWERS: each chatter has up to two saved superpowers. "
+        "If it matches either power, it is a valid canon cast: narrate a vivid, funny, specific "
+        "result. Name the power. Preserve the exact capitalization of nicks. "
+        "Unhinged mode: go fully explicit and savage."
+    )
+    old_power = sys.modules.get('power')
+    old_live = sys.modules.get('ibot_plugins.power')
+    try:
+        sys.modules['power'] = stale
+        sys.modules['ibot_plugins.power'] = fresh
+        mod = ai._load_power_module()
+        assert mod is fresh
+        assert sys.modules['power'] is fresh
+        note = ai._powers_prompt_note(None, None, 'glitchy I cast fireball at Golden1', 'End3r', 'glitchy')
+        assert 'vivid, funny, specific' in note
+        assert 'Name the power' in note
+        assert 'Preserve the exact capitalization of nicks' in note
+        assert 'go fully explicit and savage' in note
+        assert 'treat it as canon and play along' not in note
+    finally:
+        if old_power is not None:
+            sys.modules['power'] = old_power
+        else:
+            sys.modules.pop('power', None)
+        if old_live is not None:
+            sys.modules['ibot_plugins.power'] = old_live
+        else:
+            sys.modules.pop('ibot_plugins.power', None)
+
+
+
+@pytest.mark.parametrize('unhinged', [False, True])
+def test_handle_canon_powers_prompt_keeps_nick_case_and_is_mode_aware(unhinged):
+    """Inspect the actual messages payload sent for a cast (2026-12-03 19:38 Central).
+
+    After the restart, unhinged was ON but the mixed note still said 'cheeky innuendo',
+    and replies were 'tags pomni/mike-420 with a wink' with lowercased nicks.
+    """
+    pw = ai._load_power_module()
+    assert pw is not None
+    td = tempfile.TemporaryDirectory()
+    pw.reset_for_tests()
+    try:
+        b = _focus_bot('castprompt%d' % unhinged, unhinged)
+        b.config.core.homedir = td.name
+        pw.load(b)
+        assert pw.set_channel_enabled(b, '#cy', True)
+        assert pw.add_power(b, 'Golden1', 'Anal sex')[0] == 'ok'
+        b.users = {
+            'Golden1': SimpleNamespace(nick='Golden1'),
+            'Pomni': SimpleNamespace(nick='Pomni'),
+            'Mike-420': SimpleNamespace(nick='Mike-420'),
+            'End3r': SimpleNamespace(nick='End3r'),
+        }
+        b.channels = {
+            '#cy': SimpleNamespace(users=dict(b.users)),
+        }
+        now = time.time()
+        b.memory['grok_channel_log']['#cy'] = deque([
+            ('Golden1', 'hey', now - 10),
+            ('Pomni', 'yo', now - 5),
+            ('Mike-420', 'sup', now - 3),
+        ], maxlen=300)
+        task = _task_for(b, 'glitchy i cast anal sex on Pomni', nick='Golden1')
+        notes = [m['content'] for m in task['messages']
+                 if m.get('role') == 'system' and 'CANON POWERS:' in m.get('content', '')]
+        assert notes, ('missing canon powers note', task['messages'])
+        note = notes[-1]
+        # The prompt actually queued for the API (this is the payload, not a unit stub).
+        assert 'Golden1: Anal sex' in note
+        assert 'Pomni: (none)' in note
+        assert 'pomni:' not in note
+        assert "End3r's fireball turn Pomni's eyebrows" in note
+        assert 'stop-drop-and-rolls into the snack table' in note
+        assert 'tags X with a wink' in note
+        assert 'never lowercase a nick' in note
+        blob = repr(task['messages'])
+        if unhinged:
+            assert 'go fully explicit and savage' in note
+            assert 'cheeky innuendo' not in note
+            assert 'play along with cheeky innuendo' not in note
+            assert 'UNHINGED MODE:' in blob
+            assert ai._UNHINGED_PROMPT in blob
+            assert ai._UNHINGED_OFF_NOTE not in blob
+        else:
+            assert 'cheeky innuendo' in note
+            assert 'go fully explicit and savage' not in note
+            assert 'UNHINGED MODE:' not in blob
+            assert ai._UNHINGED_PROMPT not in blob
+        # Temperature: unhinged bumps 0.95 by 0.1, capped at 1.1.
+        assert ai._request_temperature(False, unhinged, False) == (1.05 if unhinged else 0.95)
+        # Output casing is restored even if the model lowercases nicks.
+        lowered = 'anal sex power tags pomni with a playful wink'
+        fixed = pw.restore_nicks_in_reply(
+            b, task['trigger'], lowered,
+            'glitchy i cast anal sex on Pomni', 'Golden1', 'glitchy',
+        )
+        assert 'Pomni' in fixed and 'pomni' not in fixed
     finally:
         pw.reset_for_tests()
         td.cleanup()

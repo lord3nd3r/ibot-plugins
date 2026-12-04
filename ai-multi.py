@@ -3930,6 +3930,13 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
 
         reply = (reply or '').replace('\x01', '')
         dest_channel = target_channel if target_channel else trigger.sender
+        try:
+            _src = getattr(trigger, 'plain', None) or (trigger.group(0) if trigger else '') or ''
+            reply = _restore_power_nick_casing(
+                bot, trigger, reply, _src, getattr(trigger, 'nick', ''), bot_nick,
+            )
+        except Exception:
+            pass
         # /me replies were copying the moo plugin out of the channel log
         # ("moos happily", "moos in pain") even after "stop mooing".
         if is_action and _MOO_ACTION_RE.search(reply or ''):
@@ -4485,13 +4492,22 @@ def _other_addressed_nicks(chan_rows, speaker, bot_nick, now=None, window=SPEAKE
 
 
 def _load_power_module():
-    """Load the sibling power plugin even when the scripts dir is not on sys.path."""
+    """Load the sibling power plugin even when the scripts dir is not on sys.path.
+
+    Prefer the live ibot plugin (``ibot_plugins.power``), which $rehash
+    re-imports from disk. A bare ``sys.modules['power']`` alias can go
+    stale across a rehash and would keep serving the old prompt_note.
+    """
     import importlib.util
     import sys
-    mod = sys.modules.get('power')
-    if mod is not None:
-        return mod
+    live = sys.modules.get('ibot_plugins.power')
+    if live is not None:
+        sys.modules['power'] = live
+        return live
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'power.py')
+    existing = sys.modules.get('power')
+    if existing is not None:
+        return existing
     if not os.path.isfile(path):
         return None
     spec = importlib.util.spec_from_file_location('power', path)
@@ -4503,14 +4519,30 @@ def _load_power_module():
     return mod
 
 
-def _powers_prompt_note(bot, trigger, text, speaker, bot_nick, extra_nicks=None):
+def _powers_prompt_note(bot, trigger, text, speaker, bot_nick, extra_nicks=None, unhinged=False):
     try:
         mod = _load_power_module()
         if not mod:
             return None
-        return mod.prompt_note(bot, trigger, text, speaker, bot_nick, extra_nicks=extra_nicks)
+        return mod.prompt_note(
+            bot, trigger, text, speaker, bot_nick,
+            extra_nicks=extra_nicks, unhinged=unhinged,
+        )
     except Exception:
         return None
+
+
+def _restore_power_nick_casing(bot, trigger, reply, text, speaker, bot_nick, extra_nicks=None):
+    """Put original nick capitalization back if the model lowercased them."""
+    try:
+        mod = _load_power_module()
+        if not mod or not reply:
+            return reply
+        return mod.restore_nicks_in_reply(
+            bot, trigger, reply, text, speaker, bot_nick, extra_nicks=extra_nicks,
+        )
+    except Exception:
+        return reply
 
 
 def _speaker_focus_note(speaker, bot_nick, others=()):
@@ -8694,9 +8726,10 @@ def handle(bot, trigger, _intent_decided=False):
     
     # Check if other users are mentioned and include their profiles
     mentioned_nicks = set()
-    words = user_message.lower().split()
+    words = (user_message or '').split()
     # Try to find mentioned nicks - look for words that might be nicknames
-    # This is heuristic - we check against known nicks in recent channel history
+    # This is heuristic - we check against known nicks in recent channel history.
+    # Keep the casing from the user's message, not a lowercased token.
     if not is_pm:
         try:
             with chan_lock:
@@ -8705,11 +8738,12 @@ def handle(bot, trigger, _intent_decided=False):
                     # Collect nicks from recent channel activity
                     recent_nicks = set()
                     for nick, _, _ in list(chan_log_dq)[-100:]:  # Last 100 messages
-                        recent_nicks.add(nick.lower())
+                        recent_nicks.add(str(nick).lower())
                     # Check if any words in the message match recent nicks
                     for word in words:
                         clean_word = word.strip(',:;!?.')
-                        if clean_word in recent_nicks and clean_word != trigger.nick.lower() and clean_word != bot_nick.lower():
+                        key = clean_word.lower()
+                        if key in recent_nicks and key != trigger.nick.lower() and key != bot_nick.lower():
                             mentioned_nicks.add(clean_word)
         except Exception:
             pass
@@ -8735,9 +8769,10 @@ def handle(bot, trigger, _intent_decided=False):
     # Canon powers for the speaker and nicks named/targeted in this message only.
     if not review_mode:
         try:
+            _pwr_unhinged = bool(not is_pm and _db_get_channel_unhinged(bot, trigger.sender))
             _pwr_note = _powers_prompt_note(
                 bot, trigger, user_message, trigger.nick, bot_nick,
-                extra_nicks=mentioned_nicks,
+                extra_nicks=mentioned_nicks, unhinged=_pwr_unhinged,
             )
             if _pwr_note:
                 messages.append({"role": "system", "content": _pwr_note})

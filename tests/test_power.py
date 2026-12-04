@@ -201,15 +201,18 @@ class PowerLibTests(unittest.TestCase):
         self.assertIn('ACTION', note)
         self.assertIn('Vary the wording', note)
         self.assertIn('your power hits X', note)
+        self.assertIn('tags X with a wink', note)
         self.assertIn('Preserve the exact capitalization of nicks', note)
         self.assertIn('never lowercase a nick', note)
         self.assertIn('Mike-420', note)
+        self.assertIn('Pomni', note)
+        self.assertIn("End3r's fireball turn Pomni's eyebrows", note)
         self.assertIn('Shields, wards, and other defensive powers', note)
         self.assertIn('fact-guard', note)
         self.assertIn('cheeky innuendo', note)
         self.assertIn("saying 'keep it pg'", note)
         self.assertIn('do not go graphic', note)
-        self.assertIn('Unhinged mode: go fully explicit and savage', note)
+        self.assertNotIn('go fully explicit and savage', note)
         self.assertIn('anything involving minors', note)
         self.assertIn('If it matches neither power, call it out playfully', note)
         self.assertIn('End3r: cast fireball; super fart', note)
@@ -228,6 +231,57 @@ class PowerLibTests(unittest.TestCase):
                            'i cast fireball at Golden1', 'End3r', 'glitchy'),
             '',
         )
+
+    def test_prompt_note_unhinged_is_explicit_not_cheeky(self):
+        pw.set_channel_enabled(self.bot, '#cy', True)
+        pw.add_power(self.bot, 'Golden1', 'Anal sex')
+        self.bot.users = {
+            'Golden1': FakeUser('Golden1'),
+            'Pomni': FakeUser('Pomni'),
+            'Mike-420': FakeUser('Mike-420'),
+        }
+        note = pw.prompt_note(
+            self.bot, trig('Golden1'),
+            'glitchy i cast anal sex on Pomni', 'Golden1', 'glitchy',
+            unhinged=True,
+        )
+        self.assertIn('go fully explicit and savage', note)
+        self.assertIn('Golden1: Anal sex', note)
+        self.assertIn('Pomni: (none)', note)
+        self.assertNotIn('pomni:', note)
+        self.assertIn('cheeky wink', note)  # banned template list
+        self.assertNotIn('cheeky innuendo', note)
+        self.assertNotIn("saying 'keep it pg'", note)
+        self.assertIn("End3r's fireball turn Pomni's eyebrows", note)
+
+    def test_restore_nick_casing_fixes_lowercased_targets(self):
+        self.assertEqual(
+            pw.restore_nick_casing(
+                'anal sex power tags pomni with a playful wink',
+                ['Pomni', 'Golden1', 'Mike-420'],
+            ),
+            'anal sex power tags Pomni with a playful wink',
+        )
+        self.assertEqual(
+            pw.restore_nick_casing(
+                'anal sex power tags mike-420 with a cheeky wink',
+                ['Pomni', 'Mike-420'],
+            ),
+            'anal sex power tags Mike-420 with a cheeky wink',
+        )
+        # Do not rewrite a longer token that only starts with the nick.
+        self.assertEqual(pw.restore_nick_casing('pomnidot waved', ['Pomni']), 'pomnidot waved')
+        # Channel/message casing wins even if extra_nicks were lowercased.
+        pw.set_channel_enabled(self.bot, '#cy', True)
+        self.bot.users = {'Pomni': FakeUser('Pomni'), 'Mike-420': FakeUser('Mike-420')}
+        self.bot.channels = {'#cy': FakeChannel({'Pomni': True, 'Mike-420': True})}
+        fixed = pw.restore_nicks_in_reply(
+            self.bot, trig('Golden1'),
+            'power tags pomni and mike-420',
+            'glitchy i cast fireball on Pomni and Mike-420',
+            'Golden1', 'glitchy', extra_nicks=['pomni', 'mike-420'],
+        )
+        self.assertEqual(fixed, 'power tags Pomni and Mike-420')
 
 
 class PowerCommandTests(unittest.TestCase):

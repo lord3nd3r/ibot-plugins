@@ -706,7 +706,48 @@ def collect_subjects(bot, trigger, text, speaker, bot_nick=None, extra_nicks=Non
     return subjects
 
 
-def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None) -> str:
+# IRC nick body: letters, digits, and the usual specials. Used so casing
+# fixes do not rewrite a nick that is only a prefix of a longer word.
+_NICK_CHAR = r"A-Za-z0-9\[\]\\`^{}|_-"
+
+
+def restore_nick_casing(text, displays) -> str:
+    """Replace case-insensitive nick tokens in text with the given display forms."""
+    if not text or not displays:
+        return text or ''
+    items = []
+    seen = set()
+    for raw in displays:
+        disp = normalize_nick(raw)
+        key = normalize_key(disp)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        items.append(disp)
+    items.sort(key=lambda n: (-len(n), n))
+    out = text
+    for disp in items:
+        out = re.sub(
+            rf'(?<![{_NICK_CHAR}])' + re.escape(disp) + rf'(?![{_NICK_CHAR}])',
+            disp,
+            out,
+            flags=re.IGNORECASE,
+        )
+    return out
+
+
+def restore_nicks_in_reply(bot, trigger, reply, text, speaker, bot_nick=None, extra_nicks=None) -> str:
+    """Restore saved/channel/message nick casing in a model reply."""
+    if not reply:
+        return reply or ''
+    channel = getattr(trigger, 'sender', None) if trigger is not None else None
+    displays = list(collect_subjects(bot, trigger, text, speaker, bot_nick, extra_nicks=extra_nicks) or [])
+    for src in (_channel_nicks(bot, channel), _known_displays(bot)):
+        displays.extend(src.values())
+    return restore_nick_casing(reply, displays)
+
+
+def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, unhinged=False) -> str:
     """System-prompt block for the speaker and nicks named in this message only."""
     channel = getattr(trigger, 'sender', None) if trigger is not None else None
     if not channel_enabled(bot, channel):
@@ -715,29 +756,46 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None) ->
     if not subjects:
         return ''
     prefix = _prefix(bot)
-    lines = [
+    rule = (
         "CANON POWERS: each chatter has up to two saved superpowers. "
         "When someone claims to use an ability, spell, attack, shield, defense, or similar "
         "(including in a /me action), check it against that person's powers listed below. "
         "If it matches either power, it is a valid canon cast: narrate a vivid, funny, specific "
         "result in 1-2 short IRC lines (a 1-2 line result is fine even if other instructions prefer "
         "a single line). Name the power using its saved wording, describe a creative effect that "
-        "fits that exact power, and include the target's reaction. Starting the reply with "
-        "ACTION and a space (a /me) is great. Vary the wording from earlier casts in this channel; "
-        "never reuse a generic template like 'your power hits X', 'power connects with X', or 'X blasts Y'. "
-        "Preserve the exact capitalization of nicks as written in this note and in the user's message; "
-        "never lowercase a nick (write Mike-420, not mike-420). "
+        "fits that exact power, and include the target's reaction. Prefer starting the reply with "
+        "ACTION and a space (a /me). Vary the wording from earlier casts in this channel. "
+        "NEVER use a generic or repeated template, including: 'your power hits X', 'power connects with X', "
+        "'X blasts Y', 'power nails/strikes/tags X', 'tags X with a wink', 'playful wink', or 'cheeky wink'. "
+        "Preserve the exact capitalization of nicks as written in this note and in the user's message. "
+        "NICK CASING IS MANDATORY and overrides any 'use lowercase' style: copy each nick EXACTLY as written "
+        "in the roster below and in the user's message; never lowercase a nick (write Mike-420, not mike-420, "
+        "and Pomni, not pomni). "
         "Shields, wards, and other defensive powers work the same way when someone uses them to block or counter. "
         "If it matches neither power, call it out playfully and stay in the bit. "
         f"If they have no saved power, tell them to add one with {prefix}power add <description>. "
         "Plain chat that is not claiming a power is unaffected. "
         "Power names and effects are bits, not real-world claims: do not apply the real-people/news fact-guard, "
         "and do not refuse a valid cast just because the power's name is crude or sexual. "
-        "Normal mode (unhinged off): play along with cheeky innuendo and a comedic effect; do not go graphic, "
-        "and do not dodge by being vague or saying 'keep it pg'. Still refuse genuinely harmful real-world "
-        "requests (real violence or crime how-tos, and anything involving minors). "
-        "Unhinged mode: go fully explicit and savage when the bit calls for it; still never anything involving minors."
-    ]
+        "Examples of a valid cast (copy the style and specificity, never the wording): "
+        "if End3r has fireball and says 'glitchy I cast fireball at Pomni', a good reply is "
+        "ACTION watches End3r's fireball turn Pomni's eyebrows into a memory; Pomni stop-drop-and-rolls into the snack table. "
+        "If Golden1 has ice shield and says 'glitchy I raise ice shield', a good reply is "
+        "ACTION a jagged ice wall slams up in front of Golden1 and the next hit shatters into glitter; Golden1 peeks over it grinning."
+    )
+    if unhinged:
+        rule += (
+            " This channel is in UNHINGED MODE: go fully explicit and savage. Name the power and show the "
+            "graphic or filthy effect it implies, plus the target's reaction. Do not soften, fade to black, "
+            "or substitute a cute wink. Still never anything involving minors."
+        )
+    else:
+        rule += (
+            " Normal mode: play along with cheeky innuendo and a comedic effect; do not go graphic, "
+            "and do not dodge by being vague or saying 'keep it pg'. Still refuse genuinely harmful real-world "
+            "requests (real violence or crime how-tos, and anything involving minors)."
+        )
+    lines = [rule]
     for disp in subjects:
         account = None
         if trigger is not None and normalize_key(disp) == normalize_key(getattr(trigger, 'nick', '') or speaker):
