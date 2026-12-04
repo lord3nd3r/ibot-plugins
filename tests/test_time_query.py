@@ -206,6 +206,59 @@ def test_direct_drop_notice_is_rate_limited_and_skips_chimeins(ai):
     assert len(bot.notices) == 1
 
 
+def test_direct_drop_notice_skips_superseded(ai):
+    """2026-12-03 #Cyberspace: superseded first cast NOTICE'd 'expired, ask again'."""
+    bot = _Bot()
+    trig = _trig('Neo_Nemesis')
+    expired = 'That request expired before I could answer. Ask again if you still want it.'
+    ai._direct_drop_notice(
+        bot, trig, 'superseded by a newer request from the same user', expired,
+    )
+    ai._direct_drop_notice(
+        bot, trig, 'superseded by a newer line from the same user', expired,
+    )
+    assert bot.notices == []
+    ai._direct_drop_notice(bot, trig, 'stale (26s)', expired)
+    assert bot.notices == [(expired, 'Neo_Nemesis')]
+
+
+def test_task_stale_reason_later_command_supersedes(ai):
+    """A later $shot (or any line) from the same user must drop the in-flight reply."""
+    from collections import deque
+    bot = _Bot()
+    t0 = 1_000.0
+    bot.memory['grok_channel_log'] = {
+        '#cyberspace': deque([
+            ('Golden1', 'glitchy noob u attacked urself', t0),
+            ('Golden1', '$shot', t0 + 16),
+        ]),
+    }
+    why = ai._task_stale_reason(
+        t0 + 0.01, None, None, bot=bot, channel='#Cyberspace',
+        speaker='Golden1', now=t0 + 16.5,
+    )
+    assert why == 'superseded by a newer line from the same user'
+    bot.memory['grok_channel_log'] = {
+        '#cyberspace': deque([
+            ('Golden1', 'glitchy noob u attacked urself', t0),
+        ]),
+    }
+    assert ai._task_stale_reason(
+        t0 + 0.01, None, None, bot=bot, channel='#Cyberspace',
+        speaker='Golden1', now=t0 + 5,
+    ) is None
+    # Trigger line itself, logged just before enqueue, is not a supersede.
+    bot.memory['grok_channel_log'] = {
+        '#cyberspace': deque([
+            ('Neo_Nemesis', 'glitchy I hit you with a kamehameha', t0),
+        ]),
+    }
+    assert ai._task_stale_reason(
+        t0 + 0.01, None, None, bot=bot, channel='#Cyberspace',
+        speaker='Neo_Nemesis', now=t0 + 10,
+    ) is None
+
+
 def test_us_and_canada_city_state_zones(ai, monkeypatch):
     _prefs(monkeypatch, ai)
     cases = [

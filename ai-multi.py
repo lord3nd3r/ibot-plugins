@@ -1207,6 +1207,11 @@ def _direct_drop_notice(bot, trigger, reason, notice, is_chimein=False):
         pass
     if is_chimein or not notice:
         return
+    # A newer line or request from the same user will be answered (or they
+    # moved on). Do not also NOTICE "expired, ask again" — that caused a
+    # retry to double-answer next to the later reply.
+    if str(reason or '').startswith('superseded'):
+        return
     try:
         if _is_relayed(trigger) or _is_ai_bot(bot, getattr(trigger, 'nick', '')):
             return
@@ -3618,7 +3623,9 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
         if _cancelled():
             return 'plugin stopped'
         return _task_stale_reason(enqueued_at, req_key, req_seq, is_chimein=is_chimein, slow=_slow,
-                                  order_chan=order_chan, order_ticket=order_ticket)
+                                  order_chan=order_chan, order_ticket=order_ticket,
+                                  bot=bot, channel=(target_channel or getattr(trigger, 'sender', None)),
+                                  speaker=getattr(trigger, 'nick', None))
 
     try:
         _why = _drop_reason()
@@ -5802,8 +5809,33 @@ def _enqueue_ai_task(task, channel, speaker, exempt=False):
     return 'ok'
 
 
+def _later_user_line(bot, channel, speaker, after_ts) -> bool:
+    """True if the same speaker has a later channel line (chat or $command)."""
+    if not bot or not channel or not speaker or not after_ts:
+        return False
+    if not str(channel).startswith('#'):
+        return False
+    try:
+        dq = (getattr(bot, 'memory', None) or {}).get('grok_channel_log') or {}
+        rows = list(dq.get(str(channel).lower()) or [])
+    except Exception:
+        return False
+    me = str(speaker).lower()
+    after = float(after_ts)
+    for n, t, ts in rows:
+        if str(n).lower() != me:
+            continue
+        try:
+            if float(ts) > after + 0.05 and str(t or '').strip():
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def _task_stale_reason(enqueued_at, req_key, req_seq, is_chimein=False, slow=False,
-                       order_chan=None, order_ticket=None, now=None):
+                       order_chan=None, order_ticket=None, now=None,
+                       bot=None, channel=None, speaker=None):
     """Why a queued request should be dropped, or None."""
     if not enqueued_at:
         return None
@@ -5813,6 +5845,8 @@ def _task_stale_reason(enqueued_at, req_key, req_seq, is_chimein=False, slow=Fal
         return 'stale (%.0fs)' % (now - enqueued_at)
     if req_key is not None and req_seq is not None and _req_newest(req_key) > req_seq:
         return 'superseded by a newer request from the same user'
+    if _later_user_line(bot, channel, speaker, enqueued_at):
+        return 'superseded by a newer line from the same user'
     if is_chimein and _order_newer_exists(order_chan, order_ticket):
         return 'chime-in superseded by newer channel activity'
     return None
@@ -9390,17 +9424,36 @@ def handle(bot, trigger, _intent_decided=False):
             })
         # If responding to a /me action, tell Grok to reply in /me style
         if action_bot_mentioned:
-            messages.append({"role": "system", "content":
+            _act_prompt = (
                 "The user just performed a /me IRC action directed at you. "
                 "Yes-and it: reply with one or two short third-person actions that react to THAT action. "
                 "Start the reply with ACTION and a space. Be theatrical and play along — escalate a goofy bit "
                 "(gag, stagger, fan the air, dramatic death, retaliate in kind) rather than shrugging it off "
                 "or standing there deadpan. A pet is still something you lean into. A serious hit, slash, or beat "
                 "can be a flinch, then a funny recovery. "
+                "You are reacting, not becoming the person who performed the action. "
                 "Do NOT moo. Do NOT act like a cow. Moo lines in the channel log come from a separate moo script, not from you. "
                 "If someone told you to stop mooing, stay stopped. "
                 "Do NOT start with your nick. Do NOT use quotes. Stay in the bit, nothing else."
-            })
+            )
+            try:
+                _pw = _load_power_module()
+                if (
+                    _pw
+                    and _pw.looks_like_cast(user_message, bot_nick, speaker=getattr(trigger, 'nick', None))
+                    and _pw.message_targets_bot(user_message, bot_nick, speaker=getattr(trigger, 'nick', None))
+                ):
+                    _who = getattr(trigger, 'nick', 'the speaker')
+                    _act_prompt = (
+                        f"The user just performed a /me that uses a power on you. "
+                        f"{_who} is the caster; you are the target. React in first person, or with ACTION "
+                        f"where you are the one being hit or retaliating. Name the caster. "
+                        f"Do not write as if you are firing their power at yourself. "
+                        f"Do NOT start with your nick. Do NOT use quotes. Stay in the bit, nothing else."
+                    )
+            except Exception:
+                pass
+            messages.append({"role": "system", "content": _act_prompt})
         # Double-dispatch safety: drop the request BEFORE spending an API call,
         # not after (the worker used to discard the finished reply instead).
         _ulc = bot.memory.get('grok_user_last_cache')

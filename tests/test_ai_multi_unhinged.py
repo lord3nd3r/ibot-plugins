@@ -459,8 +459,11 @@ def test_handle_includes_canon_powers_for_speaker_and_named(unhinged):
         assert 'Vary the wording' in note
         assert 'Preserve the exact capitalization of nicks' in note
         assert 'never lowercase a nick' in note
-        assert 'Mike-420' in note
+        assert 'End3r, not end3r' in note
+        assert 'Golden1, not golden1' in note
+        assert 'Mike-420' not in note
         assert 'Pomni' in note
+        assert 'never invent a target' in note
         assert "End3r's fireball turn Pomni's eyebrows" in note
         assert 'tags X with a wink' in note
         assert 'Shields, wards, and other defensive powers' in note
@@ -482,11 +485,12 @@ def test_handle_includes_canon_powers_for_speaker_and_named(unhinged):
         assert 'SoulCareer: (none)' in note
         assert 'Golden1: laser eyes' in note
         assert 'Weasel' not in note
-        # a line that does not name Golden1 still has the speaker, not bystanders.
-        # The few-shot examples mention Golden1/Pomni, so check the roster lines only.
+        # Plain chat is not a cast: no roster, and no vivid new-cast script.
         task = _task_for(b, 'glitchy hey there', nick='Talker0')
         note = power_note(task)
-        assert 'Talker0: (none)' in note
+        assert 'not a cast' in note
+        assert 'Do not narrate a new power result' in note
+        assert 'Talker0: (none)' not in note
         assert 'Golden1: laser eyes' not in note
         assert 'Weasel' not in note and 'time stop' not in note
     finally:

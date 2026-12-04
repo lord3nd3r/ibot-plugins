@@ -193,6 +193,75 @@ class PowerLibTests(unittest.TestCase):
         self.assertEqual(subjects[0], 'SoulCareer')
         self.assertIn('Golden1', subjects)
 
+    def test_looks_like_cast_and_message_targets_bot(self):
+        self.assertTrue(pw.looks_like_cast('glitchy I hit you with a kamehameha', 'glitchy'))
+        self.assertTrue(pw.looks_like_cast('glitchy I cast fireball at Pomni', 'glitchy'))
+        self.assertTrue(pw.looks_like_cast('glitchy I attack Golden1 with anal sex.', 'glitchy'))
+        self.assertTrue(pw.looks_like_cast('casts fireball at Golden1 and glitchy', 'glitchy'))
+        self.assertTrue(pw.looks_like_cast('ACTION hits End3r with Kikoho', 'glitchy'))
+        self.assertTrue(pw.looks_like_cast('* SoulCareer casts fireball at Golden1 and glitchy', 'glitchy', speaker='SoulCareer'))
+        self.assertTrue(pw.looks_like_cast('I hit you with a kamehameha', 'glitchy'))
+        self.assertFalse(pw.looks_like_cast('i typod on glitchy', 'glitchy'))
+        self.assertFalse(pw.looks_like_cast('forgot the c', 'glitchy'))
+        self.assertFalse(pw.looks_like_cast('glitchy friendly fire?', 'glitchy'))
+        self.assertFalse(pw.looks_like_cast('glitchy noob u attacked urself', 'glitchy'))
+        self.assertFalse(pw.looks_like_cast('$shot', 'glitchy'))
+        self.assertFalse(pw.looks_like_cast('glitchy: define pixelated ass-drool', 'glitchy'))
+        self.assertTrue(pw.message_targets_bot('glitchy I hit you with a kamehameha', 'glitchy'))
+        self.assertTrue(pw.message_targets_bot('I attack you with Kikoho', 'glitchy'))
+        self.assertTrue(pw.message_targets_bot('casts fireball at glitchy', 'glitchy'))
+        self.assertTrue(pw.message_targets_bot('casts fireball at Golden1 and glitchy', 'glitchy'))
+        self.assertFalse(pw.message_targets_bot('i typod on glitchy', 'glitchy'))
+        self.assertFalse(pw.message_targets_bot('glitchy I attack Golden1 with anal sex.', 'glitchy'))
+        self.assertFalse(pw.message_targets_bot('glitchy friendly fire?', 'glitchy'))
+
+    def test_prompt_note_self_target_and_non_cast(self):
+        pw.set_channel_enabled(self.bot, '#cy', True)
+        pw.add_power(self.bot, 'Neo_Nemesis', 'Kamehameha')
+        pw.add_power(self.bot, 'Neo_Nemesis', 'Kikoho')
+        self.bot.users = {
+            'Neo_Nemesis': FakeUser('Neo_Nemesis'),
+            'Golden1': FakeUser('Golden1'),
+            'glitchy': FakeUser('glitchy'),
+        }
+        note = pw.prompt_note(
+            self.bot, trig('Neo_Nemesis'),
+            'glitchy I hit you with a kamehameha', 'Neo_Nemesis', 'glitchy',
+        )
+        self.assertIn('SELF-TARGET', note)
+        self.assertIn('the caster is Neo_Nemesis', note)
+        self.assertIn('the target is you (glitchy)', note)
+        self.assertIn('React in first person', note)
+        self.assertIn("Neo_Nemesis's kamehameha knocks me", note)
+        self.assertIn('never an ACTION that reads', note)
+        self.assertIn('Neo_Nemesis: Kamehameha; Kikoho', note)
+        self.assertIn("Never write as if you are casting their power at yourself", note)
+        # Non-cast follow-ups must not get a vivid new-cast script.
+        chat = pw.prompt_note(
+            self.bot, trig('Neo_Nemesis'),
+            'i typod on glitchy', 'Neo_Nemesis', 'glitchy',
+        )
+        self.assertIn('not a cast', chat)
+        self.assertIn('Do not narrate a new power result', chat)
+        self.assertIn('do not invent who used a power', chat)
+        self.assertNotIn('SELF-TARGET', chat)
+        self.assertNotIn('Neo_Nemesis: Kamehameha', chat)
+        self.assertNotIn('vivid, funny, specific', chat)
+        follow = pw.prompt_note(
+            self.bot, trig('Golden1'),
+            'glitchy friendly fire?', 'Golden1', 'glitchy',
+        )
+        self.assertIn('not a cast', follow)
+        self.assertIn('Do not mention nicks that are not in this message', follow)
+        self.assertNotIn('vivid, funny, specific', follow)
+        self.assertNotIn('Mike-420', follow)
+        after_cmd = pw.prompt_note(
+            self.bot, trig('Golden1'),
+            'glitchy noob u attacked urself', 'Golden1', 'glitchy',
+        )
+        self.assertIn('not a cast', after_cmd)
+        self.assertIn('do not attach a cast commentary', after_cmd)
+
     def test_prompt_note_lists_either_power_and_skips_unmentioned(self):
         pw.set_channel_enabled(self.bot, '#cy', True)
         pw.add_power(self.bot, 'End3r', 'cast fireball', account='end3r')
@@ -223,8 +292,11 @@ class PowerLibTests(unittest.TestCase):
         self.assertIn('tags X with a wink', note)
         self.assertIn('Preserve the exact capitalization of nicks', note)
         self.assertIn('never lowercase a nick', note)
-        self.assertIn('Mike-420', note)
+        self.assertIn('End3r, not end3r', note)
+        self.assertIn('Golden1, not golden1', note)
+        self.assertNotIn('Mike-420', note)
         self.assertIn('Pomni', note)
+        self.assertIn('never invent a target', note)
         self.assertIn("End3r's fireball turn Pomni's eyebrows", note)
         self.assertIn('Shields, wards, and other defensive powers', note)
         self.assertIn('fact-guard', note)

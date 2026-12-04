@@ -738,6 +738,83 @@ def target_is_known(bot, trigger, nick) -> bool:
     return normalize_key(nick) in _channel_nicks(bot, getattr(trigger, 'sender', None))
 
 
+# First-person or leading-verb claims to use an ability. "i typod on glitchy"
+# and "friendly fire?" are not casts.
+_CAST_VERBS = (
+    r"casts?|hits?|attacks?|shoots?|blasts?|fires?|uses?|throws?|zaps?|"
+    r"smites?|strikes?|launches?|unleashes?|aims?|raises?|blocks?|counters?|"
+    r"shields?|defends?"
+)
+_FIRST_PERSON_CAST = re.compile(
+    rf"\b(?:i|i['’]?m|i['’]?ll|im|ill|we|let['’]?s|me)\b.{{0,80}}\b(?:{_CAST_VERBS})\b",
+    re.I | re.S,
+)
+_LEADING_CAST = re.compile(rf"^(?:{_CAST_VERBS})\b", re.I)
+_YOU_OBJECT = re.compile(
+    r"\b(?:at|on|into|toward|towards|hit|hits|attack|attacks|cast|casts|"
+    r"shoot|shoots|blast|blasts|fire|fires|zap|use|uses|throw|throws|"
+    r"with|using)\s+(?:you|yourself|u|ya|yer)\b",
+    re.I,
+)
+
+
+def _strip_address_prefix(text, bot_nick=None, speaker=None) -> str:
+    """Drop a leading ACTION/*, speaker nick, bot address, or 'nick:' so the claim is visible."""
+    t = (text or '').strip()
+    t = re.sub(r'^\s*(?:ACTION\s+|\*\s*)', '', t, flags=re.I)
+    if speaker:
+        t = re.sub(rf'^\s*{re.escape(str(speaker))}\s+', '', t, flags=re.I)
+    # "* SoulCareer casts ..." when speaker was not provided
+    t = re.sub(
+        r'^\s*[A-Za-z0-9\[\]\\`^{}|_-]{1,32}\s+(?=(?:' + _CAST_VERBS + r')\b)',
+        '',
+        t,
+        count=1,
+        flags=re.I,
+    )
+    if bot_nick:
+        t = re.sub(rf'^\s*{re.escape(str(bot_nick))}\s*[:,]?\s+', '', t, flags=re.I)
+    else:
+        t = re.sub(r'^\s*[A-Za-z0-9\[\]\\`^{}|_-]{1,32}\s*[:,]\s+', '', t)
+    return t.strip()
+
+
+def looks_like_cast(text, bot_nick=None, speaker=None) -> bool:
+    """True if the speaker is claiming to use an attack, power, or defense."""
+    body = _strip_address_prefix(text, bot_nick, speaker=speaker)
+    if not body:
+        return False
+    return bool(_FIRST_PERSON_CAST.search(body) or _LEADING_CAST.search(body))
+
+
+def message_targets_bot(text, bot_nick, speaker=None) -> bool:
+    """True if the (cast) target is the bot: 'you', 'u', or the bot's nick."""
+    if not bot_nick:
+        return False
+    body = _strip_address_prefix(text, bot_nick, speaker=speaker)
+    if not body:
+        return False
+    if _YOU_OBJECT.search(body):
+        return True
+    nick = re.escape(str(bot_nick))
+    if re.search(
+        rf"\b(?:at|into|toward|towards|hit|hits|attack|attacks|cast|casts)\s+{nick}\b",
+        body,
+        re.I,
+    ):
+        return True
+    # "on glitchy" only counts with a cast verb, so "i typod on glitchy" is not a hit.
+    if re.search(
+        rf"\b(?:{_CAST_VERBS})\b.{{0,40}}\bon\s+{nick}\b",
+        body,
+        re.I,
+    ):
+        return True
+    if re.search(rf"\b(?:at|on|into)\s+\S+.{{0,40}}\band\s+{nick}\b", body, re.I):
+        return True
+    return False
+
+
 def nicks_named_in(text, candidates: dict) -> list:
     """Return display nicks from candidates that appear as tokens in text."""
     found = []
@@ -883,6 +960,13 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
     channel = getattr(trigger, 'sender', None) if trigger is not None else None
     if not channel_enabled(bot, channel):
         return ''
+    if not looks_like_cast(text, bot_nick, speaker=speaker):
+        return (
+            "CANON POWERS: the current message is not a claim to use a saved power (not a cast). "
+            "Do not narrate a new power result, do not attach a cast commentary to this reply, "
+            "and do not invent who used a power or which power was used. "
+            "Do not mention nicks that are not in this message or in the recent turn it is clearly about."
+        )
     subjects = collect_subjects(bot, trigger, text, speaker, bot_nick, extra_nicks=extra_nicks)
     if not subjects:
         return ''
@@ -900,8 +984,10 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
         "'X blasts Y', 'power nails/strikes/tags X', 'tags X with a wink', 'playful wink', or 'cheeky wink'. "
         "Preserve the exact capitalization of nicks as written in this note and in the user's message. "
         "NICK CASING IS MANDATORY and overrides any 'use lowercase' style: copy each nick EXACTLY as written "
-        "in the roster below and in the user's message; never lowercase a nick (write Mike-420, not mike-420, "
-        "and Pomni, not pomni). "
+        "in the roster below and in the user's message; never lowercase a nick (write End3r, not end3r, "
+        "and Golden1, not golden1). "
+        "Only mention nicks that appear in this message or in the roster below; never invent a target or "
+        "drag in some other chatter who was not part of this cast. "
         "Shields, wards, and other defensive powers work the same way when someone uses them to block or counter. "
         "If it matches neither power, call it out playfully and stay in the bit. "
         f"If they have no saved power, tell them to add one with {prefix}power add <description>. "
@@ -925,6 +1011,21 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
             " Normal mode: play along with cheeky innuendo and a comedic effect; do not go graphic, "
             "and do not dodge by being vague or saying 'keep it pg'. Still refuse genuinely harmful real-world "
             "requests (real violence or crime how-tos, and anything involving minors)."
+        )
+    if message_targets_bot(text, bot_nick, speaker=speaker):
+        who = normalize_nick(speaker) or speaker or 'the speaker'
+        me = normalize_nick(bot_nick) or bot_nick
+        rule += (
+            f" SELF-TARGET: the caster is {who}, and the target is you ({me}). "
+            f"'you'/'u' in the user's message means you, the bot, not {who}. "
+            f"{who} is using their power on you. React in first person: take the hit dramatically "
+            f"or retaliate. Name the caster. "
+            f"Never write as if you are casting their power at yourself "
+            f"(never 'fires Kamehameha at {me}' and never an ACTION that reads '* {me} fires ... at {me}'). "
+            f"If you use ACTION, you are the one being hit or reacting, not the one firing their power; "
+            f"do not mix first-person 'me'/'my' into a /me that treats you as the attacker. "
+            f"A good first-person reply is: {who}'s kamehameha knocks me clean off my chair and I scramble up grinning. "
+            f"A good ACTION is: ACTION staggers from {who}'s kamehameha, then flings a spark back."
         )
     lines = [rule]
     for disp in subjects:
