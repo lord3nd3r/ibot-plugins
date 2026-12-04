@@ -450,6 +450,21 @@ def test_handle_includes_canon_powers_for_speaker_and_named(unhinged):
         assert 'Golden1: laser eyes' in note
         assert 'Weasel' not in note and 'time stop' not in note
         assert 'Plain chat that is not claiming a power is unaffected' in note
+        assert 'vivid, funny, specific' in note
+        assert 'Name the power' in note
+        assert "creative effect" in note
+        assert "target's reaction" in note
+        assert '1-2 short IRC lines' in note
+        assert 'ACTION' in note
+        assert 'Vary the wording' in note
+        assert 'Preserve the exact capitalization of nicks' in note
+        assert 'never lowercase a nick' in note
+        assert 'Mike-420' in note
+        assert 'Shields, wards, and other defensive powers' in note
+        assert 'cheeky innuendo' in note
+        assert "saying 'keep it pg'" in note
+        assert 'Unhinged mode: go fully explicit and savage' in note
+        assert 'If it matches neither power, call it out playfully' in note
         blob = repr(task['messages'])
         assert ('UNHINGED MODE:' in blob) is unhinged
         # /me action also carries the caster and the target

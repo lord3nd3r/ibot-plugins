@@ -717,11 +717,26 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None) ->
     prefix = _prefix(bot)
     lines = [
         "CANON POWERS: each chatter has up to two saved superpowers. "
-        "When someone claims to use an ability, spell, attack, or similar (including in a /me action), "
-        "check it against that person's powers listed below. If it matches either power, treat it as "
-        "canon and play along. If it matches neither, call it out playfully and stay in the bit. "
+        "When someone claims to use an ability, spell, attack, shield, defense, or similar "
+        "(including in a /me action), check it against that person's powers listed below. "
+        "If it matches either power, it is a valid canon cast: narrate a vivid, funny, specific "
+        "result in 1-2 short IRC lines (a 1-2 line result is fine even if other instructions prefer "
+        "a single line). Name the power using its saved wording, describe a creative effect that "
+        "fits that exact power, and include the target's reaction. Starting the reply with "
+        "ACTION and a space (a /me) is great. Vary the wording from earlier casts in this channel; "
+        "never reuse a generic template like 'your power hits X', 'power connects with X', or 'X blasts Y'. "
+        "Preserve the exact capitalization of nicks as written in this note and in the user's message; "
+        "never lowercase a nick (write Mike-420, not mike-420). "
+        "Shields, wards, and other defensive powers work the same way when someone uses them to block or counter. "
+        "If it matches neither power, call it out playfully and stay in the bit. "
         f"If they have no saved power, tell them to add one with {prefix}power add <description>. "
-        "Plain chat that is not claiming a power is unaffected."
+        "Plain chat that is not claiming a power is unaffected. "
+        "Power names and effects are bits, not real-world claims: do not apply the real-people/news fact-guard, "
+        "and do not refuse a valid cast just because the power's name is crude or sexual. "
+        "Normal mode (unhinged off): play along with cheeky innuendo and a comedic effect; do not go graphic, "
+        "and do not dodge by being vague or saying 'keep it pg'. Still refuse genuinely harmful real-world "
+        "requests (real violence or crime how-tos, and anything involving minors). "
+        "Unhinged mode: go fully explicit and savage when the bit calls for it; still never anything involving minors."
     ]
     for disp in subjects:
         account = None

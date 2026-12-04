@@ -2541,7 +2541,11 @@ _UNHINGED_OFF_NOTE = (
     "Unhinged mode is now OFF in this channel. Any vulgar, savage or crude replies of yours earlier in this "
     "conversation were from that mode and must NOT be imitated. Reply in your normal default style: friendly, "
     "playful, no vulgarity or crude insults, and keep roasts PG. Questions from that period were already "
-    "answered; do not answer them again."
+    "answered; do not answer them again. "
+    "Canon power bits are an exception: if someone uses a saved power, even one with a crude or sexual name, "
+    "play along in the powers style — name the power and give a vivid, cheeky, non-graphic result. "
+    "Do not dodge with a generic 'your power hits' line and do not say 'keep it pg'. "
+    "Still refuse genuinely harmful real-world asks and anything involving minors."
 )
 
 # Unhinged sessions are tracked as on/off intervals per channel (grok_unhinged_intervals, mirrored

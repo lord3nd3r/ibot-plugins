@@ -1101,6 +1101,22 @@ def test_hidden_unhinged_reply_is_stubbed_and_drops_prior_user_turn(ai):
     assert 'already answered' in ai._UNHINGED_OFF_NOTE
 
 
+def test_unhinged_off_note_allows_cheeky_canon_power_casts(ai):
+    """2026-12-03 #Cyberspace: after $unhinged off, 'keep roasts PG' made casts generic / 'keep it pg'."""
+    note = ai._UNHINGED_OFF_NOTE
+    assert 'keep roasts PG' in note
+    assert 'no vulgarity or crude insults' in note
+    assert 'already answered' in note
+    assert 'Canon power bits are an exception' in note
+    assert 'name the power' in note
+    assert 'cheeky' in note
+    assert 'non-graphic' in note
+    assert "do not say 'keep it pg'" in note
+    assert "generic 'your power hits'" in note
+    assert 'minors' in note
+    assert 'harmful real-world' in note
+
+
 def test_non_moo_action_playful_fallbacks(ai):
     """2026-12-03 #Cyberspace: /me farts got canned deadpan ('shrugs it off' / 'stands firm')."""
     fart_opts = {
