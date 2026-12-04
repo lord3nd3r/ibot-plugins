@@ -2,7 +2,7 @@
 
 > **Works with [ibot](https://github.com/lord3nd3r/ibot) (recommended) · Sopel-compatible.** Examples use the `$` prefix; ibot's default is `.`. To load these plugins, see the [Quick start](../README.md#-quick-start-with-ibot).
 
-Each chatter can save up to two canon superpowers. glitchy remembers them and, when someone claims to use an ability or attack (including in a `/me`), checks the claim against that person's saved powers. A match is treated as canon; anything else is called out playfully. Plain chat is not affected.
+Each chatter can save up to two canon superpowers. glitchy remembers them and, when someone claims to use an ability or attack (including in a `/me`), checks the claim against that person's saved powers. A match is treated as canon; anything else is called out playfully. Plain chat is not affected. **In a channel you must address glitchy** (see [Using a power in chat](#using-a-power-in-chat)); lines that never name the bot are ignored.
 
 Powers are keyed by NickServ account when the speaker is identified, otherwise by nick. `$power help` replies with a link to this page (in the channel, or in the PM if you asked in a PM).
 
@@ -61,20 +61,37 @@ You can have two. After that, `$power remove 1` (or `$power remove fire breath`)
 
 ## Using a power in chat
 
-Once the channel is `$power on` and you have a saved power, use it in a normal line or a `/me`. glitchy checks the claim against your saved powers:
+**You have to address glitchy.** Casts only work when the line is clearly aimed at the bot. Plain lines that do not name glitchy are ignored. A `/me` is also ignored unless the action text itself names glitchy. (In a PM to the bot you do not need to tag the nick — the message is already to glitchy.)
+
+The channel must also be `$power on`, and you need a saved power.
+
+These work:
+
+- Start with the nick: `glitchy I cast fire at Golden1`, `glitchy: fireball Pomni`
+- Ping the nick: `@glitchy I use ice shield`
+- A greeting plus the nick: `hey glitchy I teleport behind Golden1`
+- A `/me` that names glitchy in the action text: `* Golden1 casts fart at Pomni, glitchy` or `* SoulCareer casts fireball at glitchy`
+
+These are ignored (glitchy never answers them):
+
+- `i cast fireball at Golden1` — no glitchy
+- `* SoulCareer casts fireball at Golden1` — the `/me` does not name glitchy
+- Talking *about* the bot rather than *to* it, for example "does glitchy have a fireball?"
+
+Once the line is addressed, glitchy checks the claim against your saved powers. If it matches either of your two powers, it is canon. If it doesn't, glitchy calls it out and plays along. Ordinary chat that isn't claiming a power is left alone even when you tagged the bot. If you have no power saved, you'll be told to `$power add` one.
 
 ```
 <SoulCareer> $power add cast fireball
 <glitchy> Added canon power 1/2: cast fireball
 <End3r> $power add super fart
 <glitchy> Added canon power 1/2: super fart
-* SoulCareer casts fireball at Golden1
+<SoulCareer> glitchy I cast fireball at Golden1
 <glitchy> * ducks and comes up slightly toasted — yeah, that's on brand
-<End3r> i cast fireball at Golden1
+* SoulCareer casts fireball at Golden1 and glitchy
+<glitchy> * still smoking, but that one's canon
+<End3r> glitchy i cast fireball at Golden1
 <glitchy> you do not have the fireball spell. pick one of yours, or $power add it
 ```
-
-Chat works the same way as a `/me`: `i use ice shield`, `End3r teleports behind Golden1`, or `* End3r lets out a super fart`. If it matches either of your two powers, it is canon. If it doesn't, glitchy calls it out and plays along. Plain chat that isn't claiming a power is left alone. If you have no power saved, you'll be told to `$power add` one.
 
 ---
 
