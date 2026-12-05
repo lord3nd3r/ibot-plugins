@@ -1052,6 +1052,139 @@ def test_speaker_focus_note_targets_newest_speaker(ai):
 def test_unhinged_reminder_points_at_newest_message(ai):
     assert 'newest message' in ai._UNHINGED_REMINDER
 
+# --- "glitchy answer" refers to a recent question, not hours-old history ------
+
+_CYBERSPACE_TRIVIA_Q = (
+    "End3r is there help for glitchy's trivia? im asking because one time he said "
+    "its possible to select topics for it?"
+)
+_CYBERSPACE_LARP_Q = (
+    "glitchy would u say that irc larping is same thing as scamming? well larpers "
+    "just play with other people by lying to them and scammers do that also but to gain money."
+)
+
+
+def _trivia_catalog_stub():
+    cat = _cmd_catalog_stub()
+    entries = [
+        {
+            'name': 'trivia', 'plugin': 'trivia', 'kind': 'cmd', 'aliases': [],
+            'doc': 'Start a game with N questions, optionally filtered by category',
+            'level': 'public', 'partial': '[category] [N]', 'scope': '',
+            'examples': ['$trivia categories', '$trivia science 20'], 'line_res': [],
+        },
+        {
+            'name': 'tcategories', 'plugin': 'trivia', 'kind': 'cmd', 'aliases': ['tcats'],
+            'doc': 'List all available trivia categories',
+            'level': 'public', 'partial': '', 'scope': '',
+            'examples': ['$tcats'], 'line_res': [],
+        },
+        {
+            'name': 'strivia', 'plugin': 'trivia', 'kind': 'cmd', 'aliases': [],
+            'doc': 'Stop the current trivia game',
+            'level': 'public', 'partial': '', 'scope': '',
+            'examples': [], 'line_res': [],
+        },
+    ]
+    cat['entries'].extend(entries)
+    for e in entries:
+        cat['by_name'].setdefault(e['name'], e)
+        for a in e['aliases']:
+            cat['by_name'].setdefault(a, e)
+        cat['by_plugin'].setdefault(e['plugin'].lower(), []).append(e)
+    cat['plugin_words'].add('trivia')
+    return cat
+
+
+def test_answer_request_detects_followups_not_other_phrases(ai):
+    # 2026-12-04 19:55 Central #Cyberspace
+    assert ai._is_answer_request('answer')
+    assert ai._is_answer_request('answer that')
+    assert ai._is_answer_request('answer this')
+    assert ai._is_answer_request('please answer')
+    assert ai._is_answer_request('can you answer that')
+    assert ai._is_answer_request('answer what i was asking End3r just now')
+    assert ai._is_answer_request('answer what I asked End3r')
+    assert not ai._is_answer_request("what's the answer")
+    assert not ai._is_answer_request('answer the door')
+    assert not ai._is_answer_request('the answer is 42')
+    assert not ai._is_answer_request(_CYBERSPACE_LARP_Q)
+
+
+def test_recent_question_prefers_speakers_latest_not_hours_old(ai):
+    # 2026-12-04 19:55 Central #Cyberspace: "glitchy answer" after a trivia
+    # question to End3r must not pick the 2-hour-old larping question.
+    now = 1_796_435_749.0
+    rows = [
+        ('Golden1', _CYBERSPACE_LARP_Q, now - 2 * 3600 - 28),
+        ('glitchy', "Golden1: no larping's pretend for fun scamming's theft with intent to rip people off for money", now - 2 * 3600 - 22),
+        ('Golden1', _CYBERSPACE_TRIVIA_Q, now - 28),
+        ('Golden1', 'glitchy answer', now),
+    ]
+    assert ai._recent_question_to_answer(
+        rows, 'Golden1', 'glitchy', now=now, current_text='answer',
+    ) == _CYBERSPACE_TRIVIA_Q
+    assert ai._recent_question_to_answer(
+        rows[:2], 'Golden1', 'glitchy', now=now, current_text='answer',
+    ) is None
+    later = now + 31
+    rows2 = rows[:-1] + [('Golden1', 'glitchy answer what i was asking End3r just now', later)]
+    assert ai._recent_question_to_answer(
+        rows2, 'Golden1', 'glitchy', now=later,
+        current_text='answer what i was asking End3r just now',
+    ) == _CYBERSPACE_TRIVIA_Q
+    earlier = 'End3r is today Friday?'
+    rows3 = [
+        ('Golden1', earlier, now - 60),
+        ('Golden1', _CYBERSPACE_TRIVIA_Q, now - 28),
+        ('Golden1', 'answer that', now),
+    ]
+    assert ai._recent_question_to_answer(
+        rows3, 'Golden1', 'glitchy', now=now, current_text='answer that',
+    ) == _CYBERSPACE_TRIVIA_Q
+
+
+def test_answer_request_note_points_at_recent_or_refuses_stale(ai):
+    note = ai._answer_request_note('Golden1', _CYBERSPACE_TRIVIA_Q)
+    assert 'Golden1' in note and _CYBERSPACE_TRIVIA_Q in note
+    assert 'hours-old' in note
+    empty = ai._answer_request_note('Golden1', None)
+    assert 'do not see a recent question' in empty
+    assert 'hours-old' in empty
+
+
+def test_command_question_matches_help_for_trivia(ai):
+    cat = _trivia_catalog_stub()
+    kwargs = dict(by_name=cat['by_name'], bot_nick='glitchy',
+                  plugin_names=cat['plugin_words'])
+    assert ai._is_command_question(_CYBERSPACE_TRIVIA_Q, **kwargs) is True
+    assert ai._is_command_question('is there help for trivia', **kwargs) is True
+    assert ai._is_command_question('answer', **kwargs) is False
+    assert ai._is_command_question('answer what i was asking End3r just now', **kwargs) is False
+    lines, hidden, matched, used = ai._cmd_select(cat, _CYBERSPACE_TRIVIA_Q, False)
+    blob = '\n'.join(lines)
+    assert matched
+    assert '$trivia' in blob
+    assert 'categor' in blob.lower() or '$tcats' in blob or '$tcategories' in blob
+
+
+def test_command_catalog_for_uses_resolved_answer_question(ai, monkeypatch):
+    cat = _trivia_catalog_stub()
+    monkeypatch.setattr(ai, '_get_command_catalog', lambda bot: cat)
+    bot = SimpleNamespace(nick='glitchy', memory={})
+    trig = SimpleNamespace(sender='#Cyberspace', nick='Golden1')
+    msgs, _ = ai._command_catalog_for(
+        bot, trig, 'answer', False, help_text=_CYBERSPACE_TRIVIA_Q)
+    assert msgs
+    body = msgs[0]['content']
+    assert '<command_catalog>' in body
+    assert '$trivia' in body
+    assert 'do not say it is missing' in body
+    msgs, _ = ai._command_catalog_for(bot, trig, 'answer', False)
+    assert msgs == []
+
+
+
 
 # --- real-people / news questions use web search without the keyword ---------
 

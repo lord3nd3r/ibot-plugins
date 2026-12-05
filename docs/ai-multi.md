@@ -231,6 +231,7 @@ When someone asks the bot about its own commands (e.g. `glitchy what commands do
 - **Admin/op-only commands are hidden** unless the asker is privileged, and are never listed in a public channel for an unprivileged user.
 - Each ready-to-type command is sent on **its own IRC line** so it can be copied directly.
 - Short follow-ups within 3 minutes of a command question are treated as more help, not as an order.
+- `glitchy answer` / `answer that` / `answer what I was asking X just now` refers to the speaker's most recent question from the last few minutes, including one they asked someone else. Hours-old questions are ignored. If that recent question is about the bot's commands, the relevant catalog slice is injected the same as for a direct help question.
 
 ---
 

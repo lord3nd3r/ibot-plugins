@@ -4624,6 +4624,110 @@ def _speaker_focus_note(speaker, bot_nick, others=()):
     return note
 
 
+# "glitchy answer" / "answer that" / "answer what I was asking X just now".
+# 2026-12-04 19:55 Central #Cyberspace: Golden1 asked End3r about trivia topics,
+# then "glitchy answer" reused a 2-hour-old larping question from user history.
+ANSWER_REQUEST_WINDOW = 300
+ANSWER_REQUEST_SCAN = 40
+_ANSWER_REQUEST_RE = re.compile(
+    r"^\s*(?:(?:please|pls|plz|just|hey|ok(?:ay)?|can\s+you|could\s+you|would\s+you|will\s+you)\s+)*"
+    r"(?:answer(?:\s+(?:that|this|it|the\s+question|me(?:\s+that)?))?"
+    r"|answer\s+what\s+i\s+(?:was\s+)?(?:ask(?:ed|ing)|saying)\b.*)"
+    r"\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+_QUESTION_HINT_RE = re.compile(
+    r"\?"
+    r"|^\s*(?:[A-Za-z][\w\[\]\\`^{}-]{0,30}\s+)?"
+    r"(?:is|are|was|were|do|does|did|can|could|would|will|should|may|"
+    r"have|has|had|what|why|how|who|whom|which|when|where|whose)\b",
+    re.IGNORECASE,
+)
+_ANSWER_FILLER_RE = re.compile(
+    r"^(?:lol+|lmao+|heh+|huh|ok|okay|k|oh|ah|yes|no|nah|yeah|yep|yup|"
+    r"thanks|thx|ty|np|hi|hey|yo)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_answer_request(text):
+    """True when the nick-stripped line is asking the bot to answer a recent question."""
+    t = (text or '').strip()
+    if not t or len(t) > 240:
+        return False
+    return bool(_ANSWER_REQUEST_RE.match(t))
+
+
+def _looks_like_recent_question(text):
+    t = (text or '').strip()
+    if not t or _ANSWER_FILLER_RE.match(t):
+        return False
+    return bool(_QUESTION_HINT_RE.search(t))
+
+
+def _strip_bot_address(text, bot_nick):
+    t = (text or '').strip()
+    if not t or not bot_nick:
+        return t
+    return re.sub(
+        rf'^\s*{re.escape(str(bot_nick))}\s*[:,>»›-]*\s*',
+        '',
+        t,
+        flags=re.IGNORECASE,
+    ).strip() or t
+
+
+def _recent_question_to_answer(chan_rows, speaker, bot_nick, now=None,
+                               window=ANSWER_REQUEST_WINDOW, current_text=None):
+    """The speaker's most recent question from the last few minutes of channel log.
+
+    Prefers their own latest question, including one addressed to someone else.
+    Never returns a line older than `window` seconds (hours-old history is ignored).
+    """
+    now = time.time() if now is None else now
+    spk = str(speaker or '').lower()
+    me = str(bot_nick or '').lower()
+    current = _strip_bot_address(current_text, bot_nick).lower() if current_text else ''
+    if not spk:
+        return None
+    rows = list(chan_rows or [])[-ANSWER_REQUEST_SCAN:]
+    for row in reversed(rows):
+        try:
+            n, t, ts = row[0], str(row[1] or '').strip(), float(row[2])
+        except Exception:
+            continue
+        if now - ts > window:
+            continue
+        nl = str(n).lower()
+        if nl != spk or not t:
+            continue
+        stripped = _strip_bot_address(t, bot_nick)
+        if current and stripped.lower() == current:
+            continue
+        if _is_answer_request(stripped):
+            continue
+        if _looks_like_recent_question(stripped) or _looks_like_recent_question(t):
+            return t
+    return None
+
+
+def _answer_request_note(speaker, question_text):
+    """Last-word instruction so 'answer' does not reuse an hours-old history Q&A."""
+    if question_text:
+        return (
+            f"{speaker} is asking you to answer a recent question they just asked "
+            f"(possibly to someone else, not to you). Answer this question, not an older "
+            f"one from history or from earlier in the channel log:\n"
+            f"<{speaker}> {question_text}\n"
+            f"Do not reuse or repeat an hours-old Q&A from history."
+        )
+    return (
+        f"{speaker} asked you to answer a question, but there is no recent question from "
+        f"{speaker} in the last few minutes of the channel log. Do not answer or repeat "
+        f"an hours-old question from history. Say you do not see a recent question to answer."
+    )
+
+
 def _compose_user_turn(message, facts):
     """User turn for the API. The definition sits outside <user_message>."""
     wrapped = _wrap_user_text(message)
@@ -7125,6 +7229,16 @@ def _is_command_question(text, by_name=None, bot_nick=None, plugin_names=None, a
     # unless they also clearly ask about this bot's own commands.
     if _explicit_search_request(t) and not _cmd_q_asks_about_bot(t, bot_nick):
         return False
+    # "is there help for glitchy's trivia?", "can I select topics for trivia"
+    if plugin_names and (set(_cmd_words(t)) & set(plugin_names)):
+        if re.search(
+            r'\b(?:help|docs?|topics?|categor(?:y|ies)|syntax|usage|commands?|cmds?)\b',
+            t,
+            re.IGNORECASE,
+        ):
+            if not (_CMD_Q_EXTERNAL_RE.search(t) and not _cmd_q_asks_about_bot(t, bot_nick)):
+                if addressed or _cmd_q_asks_about_bot(t, bot_nick) or _CMD_Q_BOTREF_RE.search(t):
+                    return True
     if _CMD_Q_WORD_RE.search(t):
         if _cmd_q_asks_about_bot(t, bot_nick):
             return True
@@ -7359,8 +7473,12 @@ def _cmd_answer_cap(text):
     return 8 if _CMD_ALL_RE.search(text or '') else 3
 
 
-def _command_catalog_for(bot, trigger, user_message, is_pm):
-    """(system messages, trigger-line regexes) for a command question; ([], []) for normal chat."""
+def _command_catalog_for(bot, trigger, user_message, is_pm, help_text=None):
+    """(system messages, trigger-line regexes) for a command question; ([], []) for normal chat.
+
+    help_text, when given, is the question to classify and select catalog entries
+    from (e.g. the recent line 'glitchy answer' is pointing at).
+    """
     catalog = _get_command_catalog(bot)
     if not catalog.get('entries'):
         return [], []
@@ -7369,7 +7487,12 @@ def _command_catalog_for(bot, trigger, user_message, is_pm):
         bot_nick = str(bot.nick)
     except Exception:
         pass
-    is_q = _is_command_question(user_message, catalog['by_name'], bot_nick, catalog.get('plugin_words'))
+    catalog_query = (help_text or user_message or '').strip() or user_message
+    is_q = _is_command_question(catalog_query, catalog['by_name'], bot_nick, catalog.get('plugin_words'))
+    if not is_q and catalog_query != user_message:
+        is_q = _is_command_question(user_message, catalog['by_name'], bot_nick, catalog.get('plugin_words'))
+        if is_q:
+            catalog_query = user_message
     try:
         _ck = ('PM' if is_pm else str(getattr(trigger, 'sender', '') or '').lower(),
                str(getattr(trigger, 'nick', '') or '').lower())
@@ -7397,7 +7520,7 @@ def _command_catalog_for(bot, trigger, user_message, is_pm):
         privileged = False
     # Admin-only details are never shown in a public channel, even to admins.
     show_restricted = privileged and is_pm
-    lines, hidden, matched, used = _cmd_select(catalog, user_message, show_restricted)
+    lines, hidden, matched, used = _cmd_select(catalog, catalog_query, show_restricted)
     line_res = []
     for e in used:
         line_res.extend(e.get('line_res') or [])
@@ -7436,9 +7559,11 @@ def _command_catalog_for(bot, trigger, user_message, is_pm):
         "(commands, inline triggers, automatic behaviours) does what they want, say plainly that you don't have a command for that, "
         "and do not list unrelated $commands. "
         "This catalog is current and overrides anything said earlier in the conversation, including your own earlier answers. "
+        "If a command is listed, it exists and can be used; do not say it is missing, inactive, unavailable, "
+        "or that no such commands are active. A game or feature not currently running is not the same as having no command for it. "
         "If a command undoes another (for example part vs join, del vs add), name it explicitly. "
         "Format (this overrides the single-line rule for this answer only): one short explanation line, then each "
-        f"command/trigger on its own new line; at most {min(12, max(_cmd_answer_cap(user_message), len(used)))} of them."
+        f"command/trigger on its own new line; at most {min(12, max(_cmd_answer_cap(catalog_query), len(used)))} of them."
     )
     if notes:
         instr += ' ' + ' '.join(notes)
@@ -9239,13 +9364,24 @@ def handle(bot, trigger, _intent_decided=False):
 
         # Channel: name the speaker last, so another person's pending request in the
         # channel log (e.g. "glitchy roast Vaggi") is not answered again for them.
+        _answer_help_text = user_message
         if not is_pm:
             try:
                 _focus_rows = list((bot.memory.get('grok_channel_log') or {}).get(str(trigger.sender).lower()) or ())
                 _focus_others = _other_addressed_nicks(_focus_rows, trigger.nick, bot_nick)
             except Exception:
-                _focus_others = []
+                _focus_rows, _focus_others = [], []
             messages.append({"role": "system", "content": _speaker_focus_note(trigger.nick, bot_nick, _focus_others)})
+            if _is_answer_request(user_message):
+                try:
+                    _answer_q = _recent_question_to_answer(
+                        _focus_rows, trigger.nick, bot_nick, current_text=user_message,
+                    )
+                except Exception:
+                    _answer_q = None
+                messages.append({"role": "system", "content": _answer_request_note(trigger.nick, _answer_q)})
+                if _answer_q:
+                    _answer_help_text = _answer_q
 
         # After the unhinged reminder so this is the last system line before the question.
         _asker_facts = (user_profile or {}).get('facts') if user_profile else None
@@ -9384,7 +9520,10 @@ def handle(bot, trigger, _intent_decided=False):
         _cmd_help = False
         if not review_mode and not action_bot_mentioned:
             try:
-                _cat_msgs, _cat_res = _command_catalog_for(bot, trigger, user_message, is_pm)
+                _cat_msgs, _cat_res = _command_catalog_for(
+                    bot, trigger, user_message, is_pm,
+                    help_text=locals().get('_answer_help_text', user_message),
+                )
             except Exception:
                 _log(bot).exception('command catalog injection failed')
                 _cat_msgs, _cat_res = [], []
