@@ -1790,10 +1790,72 @@ def _coerce_action_reply(text, bot_nick=None, extra_nicks=None):
             body = inner
         body = re.sub(r'^\*+\s*|\s*\*+$', '', body).strip() if body.count('*') == 2 and body.startswith('*') and body.endswith('*') else body
         body = _strip_leading_action_nicks(body, bot_nick, *(extra_nicks or ()))
+        body = _sanitize_action_body(body, bot_nick, extra_nicks)
         if not body:
             return False, t
         return True, body
+    # "link ACTION gags..." with no leading wrapper of its own
+    m = _ACTION_NICK_WRAPPER_RE.match(t2)
+    if m:
+        body = _sanitize_action_body(t2, bot_nick, extra_nicks)
+        if body and body != t2:
+            return True, body
     return False, t
+
+
+_ACTION_WRAPPER_RE = re.compile(
+    r'^(?:ACTION\s+|/me\s+|(?:action|emote)\s*[:\-]\s+)',
+    re.I,
+)
+# "link ACTION gags..." — a nick plus a leftover ACTION / /me wrapper.
+_ACTION_NICK_WRAPPER_RE = re.compile(
+    r'^[A-Za-z0-9_\[\]\\`^{}|-]{1,32}\s+(?:ACTION|(?i:/me))\s+',
+)
+_LOGGED_CTCP_ACTION_RE = re.compile(r'^\x01ACTION\s+(.*?)\x01?\s*$', re.I | re.S)
+
+
+def _sanitize_action_body(body, bot_nick=None, extra_nicks=None):
+    """Strip leaked CTCP / ACTION wrappers from a /me body before sending.
+
+    2026-12-06 12:43 Central #sleep: the model (and/or a second ACTION prefix)
+    produced 'ACTION link ACTION gags...' which IRC showed as
+    '* glitchy link ACTION gags...'.
+    """
+    t = (body or '').replace('\x01', '').strip()
+    for _ in range(8):
+        nxt = _ACTION_WRAPPER_RE.sub('', t, count=1).strip()
+        nxt = _ACTION_NICK_WRAPPER_RE.sub('', nxt, count=1).strip()
+        nxt = _strip_leading_action_nicks(nxt, bot_nick, *(extra_nicks or ()))
+        if nxt == t:
+            break
+        t = nxt
+    return t
+
+
+def _logged_action_body(text):
+    """Action body if this channel-log line is a raw CTCP /me, else None."""
+    t = text or ''
+    m = _LOGGED_CTCP_ACTION_RE.match(t)
+    if m:
+        return (m.group(1) or '').strip() or None
+    if '\x01' in t:
+        t2 = t.replace('\x01', '').strip()
+        m = re.match(r'^ACTION\s+(.+)$', t2, re.S)
+        if m:
+            return m.group(1).strip() or None
+    return None
+
+
+def _format_log_line(nick, text):
+    """One channel-log line for the model: '* nick body' for /me, else 'nick: text'."""
+    t = text or ''
+    body = _logged_action_body(t)
+    if body is not None:
+        return f"* {nick} {body}"
+    ts = t.strip()
+    if ts.startswith('* '):
+        return ts
+    return f"{nick}: {t}"
 
 
 def send(bot, channel, text, *, stop_event=None):
@@ -2319,6 +2381,11 @@ def _append_channel_log(bot, channel, nick, text, ts=None):
         text = text[:CHANNEL_LOG_TEXT_MAX - 1] + '…'
     ts = time.time() if ts is None else float(ts)
     nick = str(nick or 'user')
+    _act = _logged_action_body(text)
+    if _act:
+        text = f"* {nick} {_act}"
+        if len(text) > CHANNEL_LOG_TEXT_MAX:
+            text = text[:CHANNEL_LOG_TEXT_MAX - 1] + '…'
     key = channel.lower()
     memory = getattr(bot, 'memory', None)
     if memory is None:
@@ -3987,6 +4054,14 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
             reply = f"ACTION {_act_body}"
         if is_action or is_reply_action:
             if is_action and not is_reply_action:
+                reply = _sanitize_action_body(
+                    reply, bot_nick, extra_nicks=[getattr(trigger, 'nick', None)],
+                ) or reply
+                _again, _again_body = _coerce_action_reply(
+                    reply, bot_nick, extra_nicks=[getattr(trigger, 'nick', None)],
+                )
+                if _again and _again_body:
+                    reply = _again_body
                 final_reply = f"ACTION {reply}"
             else:
                 final_reply = reply
@@ -4950,7 +5025,7 @@ def _extract_facts_from_conversation(bot, channel_log, user_nick):
         return []
     
     # Build a prompt asking the AI to extract facts
-    log_text = _clip_excerpt('\n'.join([f"{nick}: {text}" for nick, text, _ in channel_log[-30:]]))
+    log_text = _clip_excerpt('\n'.join([_format_log_line(nick, text) for nick, text, _ in channel_log[-30:]]))
     
     extraction_prompt = f"""Analyze this IRC conversation log and extract factual information about the user '{user_nick}'.
 
@@ -5376,7 +5451,7 @@ def _enqueue_channel_directive(bot, trigger, target_channel, directive_text, is_
                     bg_collected.append((n, t))
                     bg_chars += l
                 bg_collected.reverse()
-                bg_text = "\n".join([f"{n}: {t}" for n, t in bg_collected])
+                bg_text = "\n".join([_format_log_line(n, t) for n, t in bg_collected])
     except Exception:
         pass
 
@@ -8339,7 +8414,7 @@ def handle(bot, trigger, _intent_decided=False):
                             for _cn, _ct in _recent_lines[-40:]:
                                 if _cn.lower() == bot.nick.lower():
                                     _ct = _clean_own_line(_ct, _chime_nicks)
-                                _chimein_lines.append(f"{_cn}: {_ct}")
+                                _chimein_lines.append(_format_log_line(_cn, _ct))
                             _chimein_bg = "\n".join(_chimein_lines)
                             _bot_nick = bot.nick
                             _chimein_sys = (
@@ -9146,7 +9221,7 @@ def handle(bot, trigger, _intent_decided=False):
                     bg_collected.append((n, t))
                     bg_chars += l
                 bg_collected.reverse()
-                bg_lines = [f"{n}: {t}" for n, t in bg_collected]
+                bg_lines = [_format_log_line(n, t) for n, t in bg_collected]
                 bg_text = "\n".join(bg_lines)
                 if len(bg_text) > BG_CHAR_BUDGET:
                     bg_text = "... (older messages truncated)\n" + bg_text[-BG_CHAR_BUDGET + 30:]
@@ -9154,7 +9229,7 @@ def handle(bot, trigger, _intent_decided=False):
                     messages.append({
                         "role": "system",
                         "content": (
-                            "Recent channel conversation log (each line is 'nick: message'). "
+                            "Recent channel conversation log (each line is 'nick: message', or '* nick text' for a /me). "
                             "This includes ALL activity: user chat, $ commands (like $bet, $mug), "
                             f"and your own plugin outputs (lines from '{bot_nick}'). "
                             "When asked who said something or what a specific user said, "
@@ -9216,7 +9291,7 @@ def handle(bot, trigger, _intent_decided=False):
                             bg_collected.append((n, t))
                             bg_chars += l
                         bg_collected.reverse()
-                        bg_lines = [f"{n}: {t}" for n, t in bg_collected]
+                        bg_lines = [_format_log_line(n, t) for n, t in bg_collected]
                         bg_text = "\n".join(bg_lines)
                         if len(bg_text) > BG_CHAR_BUDGET:
                             bg_text = "... (older messages truncated)\n" + bg_text[-BG_CHAR_BUDGET + 30:]
@@ -9417,7 +9492,7 @@ def handle(bot, trigger, _intent_decided=False):
             for nick, text in relevant_turns[-REVIEW_MAX_ENTRIES:]:
                 if nick.lower() == 'assistant' or nick.lower() == bot_nick.lower():
                     text = _clean_own_line(text, _review_nicks)
-                bg_lines.append(f"{nick}: {text}")
+                bg_lines.append(_format_log_line(nick, text))
             background = _clip_excerpt("\n".join(bg_lines))
             if background.strip():
                 combined = (
@@ -9448,7 +9523,7 @@ def handle(bot, trigger, _intent_decided=False):
             for nick, text in relevant_turns[-REVIEW_MAX_ENTRIES:]:
                 if nick.lower() == 'assistant' or nick.lower() == bot_nick.lower():
                     text = _clean_own_line(text, _review_nicks)
-                bg_lines.append(f"{nick}: {text}")
+                bg_lines.append(_format_log_line(nick, text))
             background = _clip_excerpt("\n".join(bg_lines))
             if background.strip():
                 combined = (

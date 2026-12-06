@@ -1006,6 +1006,65 @@ def test_coerce_action_reply_strips_leading_speaker_nick(ai):
     assert ai._coerce_action_reply('ACTION glitchy waves', 'glitchy') == (True, 'waves')
 
 
+
+def test_coerce_action_strips_link_action_artifact(ai):
+    # 2026-12-06 12:43 Central #sleep: * glitchy link ACTION gags...
+    live = (
+        'ACTION link ACTION gags and swallows that hot horse nut like a pro '
+        'cumdumpster then slaps the beast for seconds while eyes roll back in bliss'
+    )
+    body = (
+        'gags and swallows that hot horse nut like a pro cumdumpster then '
+        'slaps the beast for seconds while eyes roll back in bliss'
+    )
+    assert ai._coerce_action_reply(live, 'glitchy') == (True, body)
+    assert ai._coerce_action_reply(
+        'link ACTION ' + body, 'glitchy',
+    ) == (True, body)
+    assert ai._sanitize_action_body('ACTION link ACTION ' + body, 'glitchy') == body
+    assert ai._sanitize_action_body('/me ACTION waves', 'glitchy') == 'waves'
+    # Plain chat is still not turned into a /me.
+    ok, _ = ai._coerce_action_reply('the action movie was good', 'glitchy')
+    assert ok is False
+
+
+def test_format_log_line_renders_ctcp_action_as_star_nick(ai):
+    raw = '\x01ACTION manually masturbates a horse\x01'
+    assert ai._format_log_line('SymbioticFemale', raw) == (
+        '* SymbioticFemale manually masturbates a horse'
+    )
+    assert ai._format_log_line('glitchy', '* glitchy happily accepts a beer') == (
+        '* glitchy happily accepts a beer'
+    )
+    assert ai._format_log_line('End3r', 'hello there') == 'End3r: hello there'
+
+
+def test_append_channel_log_stores_actions_as_star_nick(ai):
+    from collections import deque
+    bot = type('B', (), {})()
+    bot.memory = {'grok_channel_log': {}}
+    # Avoid writing the live sqlite log.
+    ai._db_append_channel_log = lambda *a, **k: None
+    raw = '\x01ACTION happily accepts a Belgian Trappist ale\x01'
+    ai._append_channel_log(bot, '#sleep', 'glitchy', raw)
+    rows = list(bot.memory['grok_channel_log']['#sleep'])
+    assert rows[-1][0] == 'glitchy'
+    assert rows[-1][1] == '* glitchy happily accepts a Belgian Trappist ale'
+
+
+def test_send_strips_link_action_before_ctcp(ai, stateful_ai_bot):
+    bot = stateful_ai_bot
+    said, acted = [], []
+    bot.say = lambda text, target: said.append((text, target))
+    bot.action = lambda text, target: acted.append((text, target))
+    ai.send(
+        bot, '#sleep',
+        'ACTION link ACTION gags and swallows then slaps the beast',
+    )
+    assert said == []
+    assert acted == [('gags and swallows then slaps the beast', '#sleep')]
+
+
 def test_send_turns_star_action_into_ctcp_action(ai, stateful_ai_bot):
     bot = stateful_ai_bot
     said, acted = [], []
