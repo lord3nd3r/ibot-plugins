@@ -2,7 +2,7 @@
 
 > **Works with [ibot](https://github.com/lord3nd3r/ibot) (recommended) · Sopel-compatible.** Examples use the `$` prefix; ibot's default is `.`. To load these plugins, see the [Quick start](../README.md#-quick-start-with-ibot).
 
-A lighthearted party/sesh plugin for ibot with countdown animations (solo mode) and gift actions (with a target user). It supports 16 substance categories (including the hoss), inline triggers, and rotation passing.
+A lighthearted party/sesh plugin for ibot with countdown animations (solo mode) and gift actions (with a target user). It supports 16 substance categories (including the hoss), inline triggers, rotation passing, and `$in` so others can join a countdown and the sesh for the rest of the 20-minute cooldown.
 
 ---
 
@@ -50,6 +50,7 @@ All commands support an optional target `<nick>` argument. If the target is pres
 
 | Command | Arguments | Description | Example |
 |---------|-----------|-------------|---------|
+| `$in` | — | Join a channel countdown, or the sesh afterwards for as long as the 20-minute channel cooldown is still running. Each nick can join once; the person who started it is already in. Does not use the 20-minute or 30-second cooldowns. When nothing is lit (or the cooldown has ended), you get a short notice (`Nothing's lit right now`). | `$in` |
 | `$pass` | `<nick> [item]` | Take a hit and pass the rotation to someone else (requires target in channel). Passes whatever was last rolled/lit in the channel within the past hour (e.g. after `$blunt` it passes the blunt), or name an item: `joint`, `jay`, `doobie`, `spliff`, `blunt`, `bong`, `toke`/`bowl`, `pipe`, `vape`, `dab`/`dabs`/`dab rig` | `$pass Friend`, `$pass Friend bong` |
 | `$sober` | `[nick]` | Sober up the bot in this channel, or splash cold water/coffee on another user | `$sober`, `$sober Glitchy` |
 | `$unhigh` | `[nick]` | Alias for `$sober` | `$unhigh` |
@@ -65,7 +66,9 @@ All commands support an optional target `<nick>` argument. If the target is pres
 When you trigger a command **without a target** (or if the target user is offline/not in the channel), it starts a **3-step countdown animation** in a background thread.
 * Each step prints a themed, colored message.
 * There is a **6-second delay** between each step.
-* The final step posts a random colorful outcome from that substance's pool.
+* While the countdown is running, other people can type `$in` to join. Glitchy acknowledges with a short line (e.g. `Golden1 is in 🔥`). The starter cannot `$in` on their own countdown, and each nick can join only once.
+* The final line names everyone who joined during the countdown (starter plus anyone who `$in`'d in time), for example `Mike-420, Golden1 and End3r — coughing is just your lungs applauding`.
+* After the final line, `$in` stays available until the 20-minute channel cooldown ends. Late joiners get a fun channel line naming them and the starter or item, e.g. `Golden1 grabs the joint from End3r and joins the session 🔥`. When the cooldown expires, the session closes and `$in` notices `Nothing's lit right now`.
 
 ### Mode 2: Gift & Pass (With a Target User)
 When you specify a target user who is **active in the channel**, the bot posts a single `/me` action message gifting the target a random item from the chosen substance pool or passing the rotation ($pass).
@@ -80,8 +83,8 @@ When you specify a target user who is **active in the channel**, the bot posts a
 
 ## Cooldowns
 
-* **Channel Cooldown (Countdown mode)**: **20 minutes** (shared by all users and all countdowns in the channel).
-* **Per-User Cooldown (Gift & Pass mode)**: **30 seconds** (individual cooldown to prevent spamming gifts).
+* **Channel Cooldown (Countdown mode)**: **20 minutes** (shared by all users and all countdowns in the channel). `$in` stays available for this whole window and does not start, extend, or consume the cooldown.
+* **Per-User Cooldown (Gift & Pass mode)**: **30 seconds** (individual cooldown to prevent spamming gifts). `$in` does not use this cooldown either.
 * Cooldowns are tracked by NickServ account (when registered) or nickname.
 
 ---

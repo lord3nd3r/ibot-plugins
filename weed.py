@@ -28,6 +28,10 @@ PER_USER_COOLDOWN = 30
 # State (thread-safe access via LOCK)
 LAST_USED = {}
 PER_USER_LAST = {}
+# Live $in sessions: key is channel.lower(). Stays open for the 20-minute
+# channel cooldown after the countdown finishes (phase 'countdown' then 'lit').
+# value: starter, nicks, cmd, channel, started_at, phase
+ACTIVE_SESSIONS = {}
 LOCK = threading.Lock()
 
 # Thread management: track active countdown threads
@@ -825,8 +829,153 @@ def _cooldown_check_and_set(store, key, cooldown, now):
         return 0.0
 
 
-def _start_countdown(bot, channel, cmd, countdown_msgs, final_msgs, source='command'):
+def reset_for_tests():
+    """Clear in-memory cooldown and $in session state."""
+    with LOCK:
+        LAST_USED.clear()
+        PER_USER_LAST.clear()
+        ACTIVE_SESSIONS.clear()
+        LAST_WEED_ITEM.clear()
+    _SHUTDOWN_EVENT.clear()
+
+
+def _session_key(channel):
+    return str(channel or '').lower()
+
+
+def _open_session(channel, starter, cmd, now=None):
+    """Record a live countdown so others can $in. Starter is already in the session."""
+    if not starter:
+        return
+    with LOCK:
+        ACTIVE_SESSIONS[_session_key(channel)] = {
+            'starter': starter,
+            'nicks': [starter],
+            'cmd': cmd,
+            'channel': channel,
+            'started_at': time.time() if now is None else now,
+            'phase': 'countdown',
+        }
+
+
+def _take_session(channel):
+    """Pop the live session (if any). Safe to call more than once."""
+    with LOCK:
+        return ACTIVE_SESSIONS.pop(_session_key(channel), None)
+
+
+def _mark_session_lit(channel):
+    """Keep the session open after the final line, for $in during the cooldown."""
+    with LOCK:
+        sess = ACTIVE_SESSIONS.get(_session_key(channel))
+        if not sess:
+            return []
+        sess['phase'] = 'lit'
+        return list(sess.get('nicks') or [])
+
+
+def _session_is_expired(sess, channel, now):
+    """True when the 20-minute channel cooldown from the last session start is over.
+
+    Must be called with LOCK held. Does not start, extend, or consume the cooldown.
+    """
+    last = LAST_USED.get(sess.get('channel'))
+    if last is None:
+        last = LAST_USED.get(channel)
+    if last is None:
+        last = sess.get('started_at')
+    if last is None:
+        return True
+    return (now - last) >= COOLDOWN
+
+
+def _join_session(channel, nick, now=None):
+    """Try to add nick to a live session (countdown or leftover cooldown).
+
+    Returns (status, info) where status is 'ok', 'missing', 'starter', or 'already'.
+    info is {'starter', 'cmd', 'phase'} when a session is (or was) found, else None.
+    Expired sessions are closed. Does not touch LAST_USED or PER_USER_LAST.
+    """
+    who = str(nick or '').strip()
+    if not who:
+        return 'missing', None
+    key = _session_key(channel)
+    low = who.lower()
+    now = time.time() if now is None else now
+    with LOCK:
+        sess = ACTIVE_SESSIONS.get(key)
+        if not sess or _session_is_expired(sess, channel, now):
+            ACTIVE_SESSIONS.pop(key, None)
+            return 'missing', None
+        info = {
+            'starter': sess['starter'],
+            'cmd': sess.get('cmd'),
+            'phase': sess.get('phase') or 'countdown',
+        }
+        if low == str(sess.get('starter') or '').lower():
+            return 'starter', info
+        for existing in sess['nicks']:
+            if str(existing).lower() == low:
+                return 'already', info
+        sess['nicks'].append(who)
+        return 'ok', info
+
+
+# Item names for post-countdown $in lines. Aliases collapse to the same object.
+_IN_LATE_ITEMS = {
+    'weed': 'joint', 'w33d': 'joint', 'joint': 'joint', 'jay': 'joint',
+    'doobie': 'doobie', 'spliff': 'spliff', 'blunt': 'blunt',
+    'bong': 'bong', 'toke': 'bowl', 'vape': 'vape',
+    'dab': 'dab rig', 'dabs': 'dab rig', 'hash': 'hash',
+    'keef': 'keef', 'kief': 'kief', 'hoss': 'hoss',
+    'edible': 'edible', 'edibles': 'edible', 'munchies': 'snacks',
+    'acid': 'tab', 'lsd': 'tab', 'shrooms': 'shrooms', 'mushrooms': 'shrooms',
+    'peyote': 'peyote', 'mescaline': 'peyote', 'trip': 'pipe',
+}
+
+
+def _late_join_line(nick, starter, cmd):
+    """One fun channel line for a $in after the countdown already finished."""
+    cmd = str(cmd or '').lower()
+    item = _IN_LATE_ITEMS.get(cmd, 'joint')
+    if cmd in ('acid', 'lsd'):
+        return f"{nick} grabs a tab from {starter} and joins the trip 🌈"
+    if cmd in ('shrooms', 'mushrooms'):
+        return f"{nick} grabs the shrooms from {starter} and joins the trip 🍄"
+    if cmd in ('peyote', 'mescaline'):
+        return f"{nick} grabs the peyote from {starter} and joins the trip 🌵"
+    if cmd == 'trip':
+        return f"{nick} grabs the pipe from {starter} and joins the trip 🌀"
+    if cmd == 'munchies':
+        return f"{nick} raids the snacks with {starter} and joins the session 🍕"
+    if cmd in ('edible', 'edibles'):
+        return f"{nick} grabs an edible from {starter} and joins the session 🍪"
+    if cmd == 'hoss':
+        return f"{nick} grabs the hoss from {starter} and joins the session 🐴"
+    return f"{nick} grabs the {item} from {starter} and joins the session 🔥"
+
+
+def _format_session_nicks(nicks):
+    names = [str(n) for n in (nicks or ()) if n]
+    if not names:
+        return ''
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _format_session_final(nicks, final_msg):
+    names = _format_session_nicks(nicks)
+    if names:
+        return f"{names} — {final_msg}"
+    return final_msg
+
+
+def _start_countdown(bot, channel, cmd, countdown_msgs, final_msgs, source='command', starter=None):
     """Spawn the countdown/final-message background thread."""
+    _open_session(channel, starter, cmd)
     try:
         t = threading.Thread(
             target=_countdown_and_final,
@@ -837,6 +986,7 @@ def _start_countdown(bot, channel, cmd, countdown_msgs, final_msgs, source='comm
         t.start()
         LOG.debug(f"Started {source} countdown thread for ${cmd} in {channel}")
     except Exception as e:
+        _take_session(channel)
         LOG.error(f"Error starting countdown thread for ${cmd}: {e}")
 
 
@@ -853,6 +1003,7 @@ def _countdown_and_final(bot, channel, cmd, countdown_msgs, final_messages):
     # Must be resolved HERE, inside the new thread — resolving it in the
     # spawner's args would register the Sopel handler thread instead.
     current_thread = threading.current_thread()
+    completed = False
     try:
         # Register this thread
         with _THREAD_LOCK:
@@ -884,8 +1035,11 @@ def _countdown_and_final(bot, channel, cmd, countdown_msgs, final_messages):
         if _SHUTDOWN_EVENT.is_set():
             LOG.debug(f"Final message skipped for ${cmd} in {channel} (shutdown)")
             return
-        
-        bot.say(random.choice(final_messages), channel)
+
+        # Keep the session open for $in until the 20-minute channel cooldown ends.
+        nicks = _mark_session_lit(channel)
+        bot.say(_format_session_final(nicks, random.choice(final_messages)), channel)
+        completed = True
         LOG.debug(f"Completed countdown for ${cmd} in {channel}")
     
     except (IOError, OSError) as e:
@@ -893,6 +1047,8 @@ def _countdown_and_final(bot, channel, cmd, countdown_msgs, final_messages):
     except Exception as e:
         LOG.error(f"Unexpected error in ${cmd} countdown for {channel}: {e}", exc_info=True)
     finally:
+        if not completed:
+            _take_session(channel)
         # Deregister this thread
         with _THREAD_LOCK:
             _ACTIVE_THREADS.discard(current_thread)
@@ -1190,7 +1346,7 @@ def weed_commands(bot, trigger):
         bot.notice(f"The countdown is on cooldown for {_format_remaining(remaining)} in {channel}.", trigger.nick)
         return
 
-    _start_countdown(bot, channel, cmd, countdown_msgs, final_msgs)
+    _start_countdown(bot, channel, cmd, countdown_msgs, final_msgs, starter=trigger.nick)
 
 
 # Trigger when $command appears mid-sentence. Built from DATA so new commands
@@ -1222,8 +1378,38 @@ def weed_inline(bot, trigger):
         bot.notice(f"The {cmd} countdown is on cooldown for {_format_remaining(remaining)} in {channel}.", trigger.nick)
         return
 
-    _start_countdown(bot, channel, cmd, countdown_msgs, final_msgs, source='inline')
+    _start_countdown(bot, channel, cmd, countdown_msgs, final_msgs, source='inline', starter=trigger.nick)
     LOG.debug(f"Inline ${cmd} triggered in {channel} by {user_id}")
+
+
+@module.commands('in')
+@module.example('$in', 'Join the current channel countdown')
+def in_command(bot, trigger):
+    """Join a live channel countdown started by someone else.
+
+    Does not touch the 20-minute channel countdown cooldown or the 30-second
+    per-user gift cooldown. Each nick can join once; the starter is already in.
+    After the countdown finishes, $in stays available until that cooldown ends.
+    """
+    channel = trigger.sender
+    if not str(channel).startswith('#'):
+        bot.notice("This command only works in channels.", trigger.nick)
+        return
+
+    status, info = _join_session(channel, trigger.nick)
+    if status == 'missing':
+        bot.notice("Nothing's lit right now.", trigger.nick)
+        return
+    if status == 'starter':
+        bot.notice("You're already in — you lit it.", trigger.nick)
+        return
+    if status == 'already':
+        bot.notice("You're already in.", trigger.nick)
+        return
+    if (info or {}).get('phase') == 'lit':
+        bot.say(_late_join_line(trigger.nick, info.get('starter'), info.get('cmd')), channel)
+        return
+    bot.say(f"{trigger.nick} is in 🔥", channel)
 
 
 # =======================
@@ -1377,6 +1563,7 @@ def weedhelp_command(bot, trigger):
         " ",
         formatting.bold("— Other Commands —"),
         "  $pass <nick>        — Take a hit and pass it to someone (pass to bot to get it baked!)",
+        "  $in                 — Join a live countdown, or the sesh during the 20min cooldown",
         "  $sober              — Sober the bot up from being high",
         "  $weedhelp           — Show this help message",
         " ",
@@ -1384,6 +1571,9 @@ def weedhelp_command(bot, trigger):
         "  With <nick>: gives that user a random item (30s per-user cooldown)",
         "  Targeting the bot: the bot takes a hit and acts stoned/tripping in the channel for 1–2 hours!",
         "  Without <nick>: triggers a channel countdown (20min cooldown)",
+        "  During a countdown, others can $in; the final line names everyone who joined in time",
+        "  After the final line, $in still works until the 20min cooldown ends",
+        "  $in does not start or use the 20min or 30s cooldowns",
         "  Inline $command mid-sentence also triggers the countdown!",
     ]
     for line in lines:
@@ -1433,7 +1623,7 @@ def hoss_natural(bot, trigger):
     if remaining > 0:
         bot.notice(f"The hoss countdown is on cooldown for {_format_remaining(remaining)} in {channel}.", trigger.nick)
         return
-    _start_countdown(bot, channel, 'hoss', countdown_msgs, final_msgs, source='inline')
+    _start_countdown(bot, channel, 'hoss', countdown_msgs, final_msgs, source='inline', starter=trigger.nick)
 
 
 # Register cleanup handler for graceful shutdown
