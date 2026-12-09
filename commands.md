@@ -12,7 +12,7 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 
 | Script | Description |
 |--------|-------------|
-| [🧠 AI Chatbot](docs/ai-multi.md) | Talk to the bot via Grok, Ollama, or an OpenAI-compatible API; `$unhinged`, `$aistats`, `$aipardon` |
+| [🧠 AI Chatbot](docs/ai-multi.md) | Talk to the bot via Grok, Ollama, or an OpenAI-compatible API; `$unhinged`, `$aistats`, `$throttle`, `$aipardon` |
 | [🍺 Bartender](docs/beer.md) | Virtual bar with drinks, tips, and a unified coin economy |
 | [🌿 Weed & Trippy](docs/weed.md) | Themed smoke/trip messages with countdown animations (incl. `$hoss`); `$in` joins a countdown and the sesh until the cooldown ends |
 | [💰 Coins & Mugging](docs/mug.md) | IRC economy — coins, mugging, bounties, shop, gambling; `$godmode` is global and persistent |

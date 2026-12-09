@@ -1918,57 +1918,8 @@ def _get_channel_lock(bot, channel):
 def _log(bot):
     return getattr(bot, 'logger', logging.getLogger('Grok'))
 
-# AI speed limit: warn on bursts, 3 strikes -> 24h ignore (admins exempt)
-AI_BURST_LIMIT = 5          # AI requests allowed per user...
-AI_BURST_WINDOW = 60        # ...within this many seconds
-AI_STRIKE_PAUSE = 60        # after a warning, drop requests quietly this long
-AI_MAX_STRIKES = 3          # strikes (within AI_STRIKE_DECAY) before a timeout
-AI_STRIKE_DECAY = 86400
-AI_TIMEOUT_SECONDS = 86400
-
-def _ai_flood_check(bot, trigger):
-    """Return True if this AI request should be dropped for going too fast."""
-    if _is_admin(bot, trigger):
-        return False
-    st = bot.memory.setdefault('grok_flood', {})
-    now = time.time()
-    if len(st) > 2000:
-        for k in [k for k, v in st.items() if v['banned'] < now and v['pause'] < now
-                  and not any(now - t < AI_STRIKE_DECAY for t in v['strikes'])]:
-            st.pop(k, None)
-    u = st.setdefault(_speaker_key(trigger), {'hits': [], 'strikes': [], 'pause': 0.0, 'banned': 0.0})
-    if u['banned'] > now or u['pause'] > now:
-        return True
-    u['hits'] = [t for t in u['hits'] if now - t < AI_BURST_WINDOW]
-    u['hits'].append(now)
-    if len(u['hits']) <= AI_BURST_LIMIT:
-        return False
-    u['hits'] = []
-    u['strikes'] = [t for t in u['strikes'] if now - t < AI_STRIKE_DECAY]
-    u['strikes'].append(now)
-    n = len(u['strikes'])
-    try:
-        if getattr(trigger, 'is_relayed', False):
-            # No channel callouts for relayed speakers (another bot would answer them).
-            if n >= AI_MAX_STRIKES:
-                u['banned'] = now + AI_TIMEOUT_SECONDS
-                u['strikes'] = []
-            else:
-                u['pause'] = now + AI_STRIKE_PAUSE
-        elif n >= AI_MAX_STRIKES:
-            u['banned'] = now + AI_TIMEOUT_SECONDS
-            u['strikes'] = []
-            bot.say(f"{trigger.nick}: That's strike {n}/{AI_MAX_STRIKES}. "
-                    f"You're being ignored for 24 hours.", trigger.sender)
-        else:
-            u['pause'] = now + AI_STRIKE_PAUSE
-            bot.say(f"{trigger.nick}: Slow down with the questions! This is strike {n}/{AI_MAX_STRIKES}. "
-                    f"After the third, you'll be ignored for 24 hours.", trigger.sender)
-    except Exception:
-        pass
-    _log(bot).info('AI flood strike %d for %s in %s', n, trigger.nick, trigger.sender)
-    return True
-
+# AI volume throttle lives with the other rate gates (see _ai_throttle_gate).
+# The old 5/60s burst + 24h ignore is gone: it tripped heavy but legit chat.
 
 def _is_owner(bot, trigger):
     if getattr(trigger, 'is_relayed', False):
@@ -2295,6 +2246,30 @@ def _init_db(bot):
     c.execute(
         'CREATE INDEX IF NOT EXISTS idx_grok_unhinged_intervals_chan '
         'ON grok_unhinged_intervals (channel, id)'
+    )
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS grok_throttle_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            enabled INTEGER NOT NULL DEFAULT 1,
+            requests INTEGER NOT NULL DEFAULT 8,
+            window_s INTEGER NOT NULL DEFAULT 60,
+            duration_min INTEGER NOT NULL DEFAULT 10
+        )
+        """
+    )
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS grok_throttle_manual (
+            id_key TEXT PRIMARY KEY,
+            nick TEXT NOT NULL,
+            expires_at REAL NOT NULL,
+            duration_s REAL,
+            added_by TEXT,
+            created_at REAL NOT NULL,
+            reminder_sent INTEGER NOT NULL DEFAULT 0
+        )
+        """
     )
     conn.commit()
     # Enable WAL mode for better concurrent read/write access
@@ -5886,6 +5861,520 @@ def _ai_rate_gate(bot, trigger, now=None):
     return True
 
 
+
+# Volume throttle: more than N AI requests in a rolling window -> a timed mute
+# of AI replies only (never content-based). Settings and manual throttles
+# survive rehash; auto throttles do not.
+THROTTLE_REQUESTS = 8
+THROTTLE_WINDOW = 60
+THROTTLE_MINUTES = 10
+THROTTLE_REPEAT_WITHIN = 3600
+THROTTLE_CAP_MINUTES = 60
+_THROTTLE_LOCK = threading.Lock()
+
+
+def _throttle_defaults():
+    return {
+        'enabled': True,
+        'requests': THROTTLE_REQUESTS,
+        'window_s': THROTTLE_WINDOW,
+        'duration_min': THROTTLE_MINUTES,
+    }
+
+
+def _configured_owners(bot):
+    try:
+        cfg_owner = bot.config.core.owner
+    except Exception:
+        cfg_owner = None
+    if isinstance(cfg_owner, (list, tuple, set)):
+        return {str(o).lower() for o in cfg_owner if o}
+    if cfg_owner:
+        return {str(cfg_owner).lower()}
+    return set()
+
+
+def _nick_is_owner(bot, nick, account=None):
+    owners = _configured_owners(bot)
+    if not owners:
+        return False
+    if nick and str(nick).lower() in owners:
+        return True
+    if account and str(account).lower() in owners:
+        return True
+    return False
+
+
+def _account_for_nick(bot, nick):
+    if not nick:
+        return None
+    want = str(nick).lower()
+    try:
+        users = getattr(bot, 'users', {}) or {}
+        for key, user in users.items():
+            if str(key).lower() != want:
+                continue
+            acct = getattr(user, 'account', None)
+            if acct and str(acct).strip():
+                return str(acct).strip().lower()
+            return None
+    except Exception:
+        pass
+    return None
+
+
+def _throttle_id(trigger):
+    """Identity for volume counting: NickServ account if known, else nick+network."""
+    if _is_relayed(trigger):
+        return _speaker_key(trigger)
+    acct = getattr(trigger, 'account', None)
+    if acct and str(acct).strip():
+        return f"account:{str(acct).strip().lower()}"
+    return _speaker_key(trigger)
+
+
+def _throttle_key_for_nick(bot, nick):
+    acct = _account_for_nick(bot, nick)
+    if acct:
+        return f"account:{acct}"
+    return f"local:{str(nick).lower()}"
+
+
+def _throttle_has_db(bot):
+    """Only use sqlite when this bot has an explicit grok_db_path (never a fallback)."""
+    try:
+        return bool((getattr(bot, 'memory', {}) or {}).get('grok_db_path'))
+    except Exception:
+        return False
+
+
+def _throttle_ensure(bot):
+    """Load persisted settings and manual throttles into memory once."""
+    mem = bot.memory
+    if mem.get('grok_throttle_loaded'):
+        return
+    settings = _throttle_defaults()
+    manuals = {}
+    if not _throttle_has_db(bot):
+        mem['grok_throttle_settings'] = settings
+        mem.setdefault('grok_throttle_auto', {})
+        mem['grok_throttle_manual'] = manuals
+        mem.setdefault('grok_throttle_hits', {})
+        mem.setdefault('grok_throttle_last_auto', {})
+        mem['grok_throttle_loaded'] = True
+        return
+    try:
+        with _DBContext(bot) as conn:
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS grok_throttle_settings ('
+                ' id INTEGER PRIMARY KEY CHECK (id = 1),'
+                ' enabled INTEGER NOT NULL DEFAULT 1,'
+                ' requests INTEGER NOT NULL DEFAULT 8,'
+                ' window_s INTEGER NOT NULL DEFAULT 60,'
+                ' duration_min INTEGER NOT NULL DEFAULT 10)'
+            )
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS grok_throttle_manual ('
+                ' id_key TEXT PRIMARY KEY,'
+                ' nick TEXT NOT NULL,'
+                ' expires_at REAL NOT NULL,'
+                ' duration_s REAL,'
+                ' added_by TEXT,'
+                ' created_at REAL NOT NULL,'
+                ' reminder_sent INTEGER NOT NULL DEFAULT 0)'
+            )
+            row = conn.execute(
+                'SELECT enabled, requests, window_s, duration_min '
+                'FROM grok_throttle_settings WHERE id = 1'
+            ).fetchone()
+            if row:
+                settings = {
+                    'enabled': bool(row[0]),
+                    'requests': int(row[1]),
+                    'window_s': int(row[2]),
+                    'duration_min': int(row[3]),
+                }
+            else:
+                conn.execute(
+                    'INSERT INTO grok_throttle_settings '
+                    '(id, enabled, requests, window_s, duration_min) '
+                    'VALUES (1, 1, ?, ?, ?)',
+                    (THROTTLE_REQUESTS, THROTTLE_WINDOW, THROTTLE_MINUTES),
+                )
+            now = time.time()
+            for rec in conn.execute(
+                'SELECT id_key, nick, expires_at, duration_s, added_by, '
+                'created_at, reminder_sent FROM grok_throttle_manual'
+            ):
+                expires = float(rec[2] or 0)
+                if expires and expires <= now:
+                    conn.execute(
+                        'DELETE FROM grok_throttle_manual WHERE id_key = ?',
+                        (rec[0],),
+                    )
+                    continue
+                manuals[rec[0]] = {
+                    'nick': rec[1],
+                    'reason': 'manual',
+                    'expires_at': expires,
+                    'duration_s': rec[3],
+                    'added_by': rec[4],
+                    'created_at': rec[5],
+                    'reminder_sent': bool(rec[6]),
+                }
+    except Exception:
+        try:
+            _log(bot).exception('Failed to load AI throttle state')
+        except Exception:
+            pass
+    mem['grok_throttle_settings'] = settings
+    mem.setdefault('grok_throttle_auto', {})
+    mem['grok_throttle_manual'] = manuals
+    mem.setdefault('grok_throttle_hits', {})
+    mem.setdefault('grok_throttle_last_auto', {})
+    mem['grok_throttle_loaded'] = True
+
+
+def _throttle_settings(bot):
+    _throttle_ensure(bot)
+    cfg = bot.memory.get('grok_throttle_settings') or _throttle_defaults()
+    return cfg
+
+
+def _throttle_save_settings(bot):
+    cfg = _throttle_settings(bot)
+    if not _throttle_has_db(bot):
+        return
+    try:
+        with _DBContext(bot) as conn:
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS grok_throttle_settings ('
+                ' id INTEGER PRIMARY KEY CHECK (id = 1),'
+                ' enabled INTEGER NOT NULL DEFAULT 1,'
+                ' requests INTEGER NOT NULL DEFAULT 8,'
+                ' window_s INTEGER NOT NULL DEFAULT 60,'
+                ' duration_min INTEGER NOT NULL DEFAULT 10)'
+            )
+            conn.execute(
+                'INSERT OR REPLACE INTO grok_throttle_settings '
+                '(id, enabled, requests, window_s, duration_min) '
+                'VALUES (1, ?, ?, ?, ?)',
+                (
+                    1 if cfg.get('enabled', True) else 0,
+                    int(cfg['requests']),
+                    int(cfg['window_s']),
+                    int(cfg['duration_min']),
+                ),
+            )
+    except Exception:
+        _log(bot).exception('Failed to persist AI throttle settings')
+
+
+def _throttle_save_manual(bot, key, rec):
+    if not _throttle_has_db(bot):
+        return
+    try:
+        with _DBContext(bot) as conn:
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS grok_throttle_manual ('
+                ' id_key TEXT PRIMARY KEY,'
+                ' nick TEXT NOT NULL,'
+                ' expires_at REAL NOT NULL,'
+                ' duration_s REAL,'
+                ' added_by TEXT,'
+                ' created_at REAL NOT NULL,'
+                ' reminder_sent INTEGER NOT NULL DEFAULT 0)'
+            )
+            conn.execute(
+                'INSERT OR REPLACE INTO grok_throttle_manual '
+                '(id_key, nick, expires_at, duration_s, added_by, created_at, reminder_sent) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (
+                    key,
+                    rec.get('nick') or '',
+                    float(rec.get('expires_at') or 0),
+                    rec.get('duration_s'),
+                    rec.get('added_by'),
+                    float(rec.get('created_at') or time.time()),
+                    1 if rec.get('reminder_sent') else 0,
+                ),
+            )
+    except Exception:
+        _log(bot).exception('Failed to persist manual AI throttle for %s', key)
+
+
+def _throttle_delete_manual(bot, key):
+    if not _throttle_has_db(bot):
+        return
+    try:
+        with _DBContext(bot) as conn:
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS grok_throttle_manual ('
+                ' id_key TEXT PRIMARY KEY,'
+                ' nick TEXT NOT NULL,'
+                ' expires_at REAL NOT NULL,'
+                ' duration_s REAL,'
+                ' added_by TEXT,'
+                ' created_at REAL NOT NULL,'
+                ' reminder_sent INTEGER NOT NULL DEFAULT 0)'
+            )
+            conn.execute('DELETE FROM grok_throttle_manual WHERE id_key = ?', (key,))
+    except Exception:
+        _log(bot).exception('Failed to delete manual AI throttle for %s', key)
+
+
+def _throttle_prune(bot, now=None):
+    now = time.time() if now is None else now
+    autos = bot.memory.setdefault('grok_throttle_auto', {})
+    manuals = bot.memory.setdefault('grok_throttle_manual', {})
+    for store, persist in ((autos, False), (manuals, True)):
+        dead = [
+            k for k, rec in store.items()
+            if rec.get('expires_at') and rec['expires_at'] <= now
+        ]
+        for k in dead:
+            store.pop(k, None)
+            if persist:
+                _throttle_delete_manual(bot, k)
+
+
+def _throttle_active_rec(bot, key, now=None):
+    _throttle_ensure(bot)
+    now = time.time() if now is None else now
+    _throttle_prune(bot, now)
+    rec = (bot.memory.get('grok_throttle_manual') or {}).get(key)
+    if rec:
+        if not rec.get('expires_at') or rec['expires_at'] > now:
+            return rec
+    rec = (bot.memory.get('grok_throttle_auto') or {}).get(key)
+    if rec:
+        if not rec.get('expires_at') or rec['expires_at'] > now:
+            return rec
+    return None
+
+
+def _throttle_left_text(rec, now=None):
+    now = time.time() if now is None else now
+    expires = rec.get('expires_at') or 0
+    if not expires:
+        return 'permanent'
+    left = max(0, int(expires - now))
+    if left >= 60:
+        mins = left // 60
+        return f'{mins} min left'
+    return f'{left}s left'
+
+
+def _throttle_notice(bot, trigger, text):
+    if _is_relayed(trigger):
+        return
+    try:
+        bot.notice(text, str(trigger.nick))
+    except Exception:
+        pass
+
+
+def _throttle_duration_phrase(seconds, permanent=False):
+    if permanent or not seconds:
+        return 'permanently'
+    mins = max(1, int(round(seconds / 60.0)))
+    return f'for {mins} min'
+
+
+def _ai_throttle_gate(bot, trigger, now=None):
+    """Return True if this AI request should be dropped (volume throttle)."""
+    now = time.time() if now is None else now
+    if _is_owner(bot, trigger):
+        return False
+    _throttle_ensure(bot)
+    key = _throttle_id(trigger)
+    nick = str(getattr(trigger, 'nick', '') or '')
+    with _THROTTLE_LOCK:
+        rec = _throttle_active_rec(bot, key, now)
+        if rec:
+            if not rec.get('reminder_sent'):
+                rec['reminder_sent'] = True
+                if rec.get('reason') == 'manual':
+                    bot.memory.setdefault('grok_throttle_manual', {})[key] = rec
+                    _throttle_save_manual(bot, key, rec)
+                else:
+                    bot.memory.setdefault('grok_throttle_auto', {})[key] = rec
+                left = _throttle_left_text(rec, now)
+                if left == 'permanent':
+                    msg = "Still throttled, permanently."
+                else:
+                    msg = f"Still throttled, {left}."
+                _throttle_notice(bot, trigger, msg)
+            _log(bot).info(
+                'AI request dropped (throttled) for %s in %s',
+                key, getattr(trigger, 'sender', ''),
+            )
+            return True
+
+        cfg = _throttle_settings(bot)
+        if not cfg.get('enabled', True):
+            return False
+        if _is_admin(bot, trigger):
+            return False
+
+        window = max(1, int(cfg.get('window_s') or THROTTLE_WINDOW))
+        limit = max(1, int(cfg.get('requests') or THROTTLE_REQUESTS))
+        hits_map = bot.memory.setdefault('grok_throttle_hits', {})
+        hits = [t for t in hits_map.get(key, []) if now - t < window]
+        hits.append(now)
+        hits_map[key] = hits
+        if len(hits) <= limit:
+            return False
+
+        base = max(1, int(cfg.get('duration_min') or THROTTLE_MINUTES)) * 60
+        last = (bot.memory.setdefault('grok_throttle_last_auto', {})).get(key)
+        duration = base
+        if last:
+            last_at, last_dur = last
+            if now - last_at <= THROTTLE_REPEAT_WITHIN:
+                duration = min(int(last_dur) * 2, THROTTLE_CAP_MINUTES * 60)
+        rec = {
+            'nick': nick,
+            'reason': 'auto',
+            'expires_at': now + duration,
+            'duration_s': duration,
+            'created_at': now,
+            'reminder_sent': False,
+        }
+        bot.memory.setdefault('grok_throttle_auto', {})[key] = rec
+        bot.memory['grok_throttle_last_auto'][key] = (now, duration)
+        hits_map[key] = []
+        phrase = _throttle_duration_phrase(duration)
+        _throttle_notice(bot, trigger, f"Easy there, you're throttled {phrase}.")
+        _log(bot).info(
+            'AI auto-throttle %s for %s in %s (%ss)',
+            phrase, key, getattr(trigger, 'sender', ''), duration,
+        )
+        return True
+
+
+def _ai_flood_check(bot, trigger):
+    """Back-compat name used by handle(): volume throttle, not content."""
+    return _ai_throttle_gate(bot, trigger)
+
+
+def _throttle_clear_nick(bot, nick):
+    """Remove auto and manual throttles matching nick. Returns how many were removed."""
+    _throttle_ensure(bot)
+    want = str(nick or '').strip().lower()
+    if not want:
+        return 0
+    removed = 0
+    with _THROTTLE_LOCK:
+        _throttle_prune(bot)
+        for store, persist in (
+            (bot.memory.setdefault('grok_throttle_auto', {}), False),
+            (bot.memory.setdefault('grok_throttle_manual', {}), True),
+        ):
+            keys = []
+            for k, rec in list(store.items()):
+                tail = k.rsplit(':', 1)[-1].lower()
+                rec_nick = str(rec.get('nick') or '').lower()
+                if rec_nick == want or tail == want or k.lower() == f'local:{want}' or k.lower() == f'account:{want}':
+                    keys.append(k)
+            for k in keys:
+                store.pop(k, None)
+                if persist:
+                    _throttle_delete_manual(bot, k)
+                removed += 1
+        # Also drop rolling hits so they start clean.
+        hits = bot.memory.setdefault('grok_throttle_hits', {})
+        for k in [k for k in list(hits) if k.rsplit(':', 1)[-1].lower() == want or k.lower() in (f'local:{want}', f'account:{want}')]:
+            hits.pop(k, None)
+    return removed
+
+
+def _throttle_add_manual(bot, nick, minutes, added_by, now=None):
+    """Apply a manual throttle. minutes is None for default, 0 for permanent.
+
+    Returns (ok, message). Refuses the owner.
+    """
+    now = time.time() if now is None else now
+    display = str(nick or '').strip()
+    if not display:
+        return False, 'Usage: $throttle add <nick> [minutes|perm]'
+    acct = _account_for_nick(bot, display)
+    if _nick_is_owner(bot, display, account=acct):
+        return False, 'The owner cannot be throttled.'
+    _throttle_ensure(bot)
+    cfg = _throttle_settings(bot)
+    if minutes is None:
+        minutes = int(cfg.get('duration_min') or THROTTLE_MINUTES)
+        permanent = False
+    else:
+        permanent = (minutes == 0)
+    duration = 0 if permanent else max(1, int(minutes)) * 60
+    key = _throttle_key_for_nick(bot, display)
+    rec = {
+        'nick': display,
+        'reason': 'manual',
+        'expires_at': 0 if permanent else now + duration,
+        'duration_s': duration,
+        'added_by': added_by,
+        'created_at': now,
+        'reminder_sent': False,
+    }
+    with _THROTTLE_LOCK:
+        # A manual entry replaces an auto one for this key.
+        (bot.memory.setdefault('grok_throttle_auto', {})).pop(key, None)
+        bot.memory.setdefault('grok_throttle_manual', {})[key] = rec
+        _throttle_save_manual(bot, key, rec)
+    phrase = _throttle_duration_phrase(duration, permanent=permanent)
+    return True, f'Throttled {display} {phrase}.'
+
+
+def _throttle_list_lines(bot, now=None):
+    now = time.time() if now is None else now
+    _throttle_ensure(bot)
+    with _THROTTLE_LOCK:
+        _throttle_prune(bot, now)
+        cfg = _throttle_settings(bot)
+        rows = []
+        for rec in (bot.memory.get('grok_throttle_manual') or {}).values():
+            rows.append(rec)
+        for rec in (bot.memory.get('grok_throttle_auto') or {}).values():
+            rows.append(rec)
+    state = 'on' if cfg.get('enabled', True) else 'off'
+    header = (
+        f"Auto-throttle is {state}: {cfg['requests']} requests / {cfg['window_s']}s "
+        f"→ {cfg['duration_min']} min."
+    )
+    if not rows:
+        return [header, 'No one is throttled.']
+    lines = [header]
+    rows.sort(key=lambda r: (str(r.get('nick') or '').lower(), str(r.get('reason') or '')))
+    for rec in rows:
+        who = rec.get('nick') or '?'
+        reason = rec.get('reason') or 'auto'
+        lines.append(f"{who}: {_throttle_left_text(rec, now)} ({reason})")
+    return lines
+
+
+def _parse_throttle_minutes(raw):
+    """Return (minutes, error). minutes is 0 for permanent, None if omitted."""
+    if raw is None or str(raw).strip() == '':
+        return None, None
+    text = str(raw).strip().lower()
+    if text in ('0', 'perm', 'permanent', 'forever', 'perma'):
+        return 0, None
+    if text.isdigit():
+        val = int(text)
+        if val < 0:
+            return None, 'minutes must be 0 (permanent) or a positive number'
+        return val, None
+    return None, "minutes must be a number, or 0/perm for permanent"
+
+
+_THROTTLE_HELP = (
+    "$throttle list | add <nick> [minutes|perm] | del <nick> (alias clear) | "
+    "set <requests> <seconds> <minutes> | on|off | help"
+)
+
 # Per-channel reply ordering: tickets are issued at enqueue time and a worker
 # waits (briefly) for older tickets in its channel to finish before sending.
 _ORDER_COND = threading.Condition()
@@ -8869,7 +9358,7 @@ def handle(bot, trigger, _intent_decided=False):
     # time_mode gets a smaller debounce window to prevent double-dispatch.
     if _ai_flood_check(bot, trigger):
         _log(bot).info(
-            'AI request dropped (flood) for %s in %s',
+            'AI request dropped (throttled) for %s in %s',
             _speaker_key(trigger), trigger.sender,
         )
         return
@@ -10753,4 +11242,94 @@ def aipardon(bot, trigger):
     had = None
     for _k in [k for k in list(_flood) if k == nick or k.rsplit(':', 1)[-1] == nick]:
         had = _flood.pop(_k, None) or had
-    bot.reply(f'Cleared AI strikes for {nick}.' if had else f'{nick} had no AI strikes.')
+    cleared = _throttle_clear_nick(bot, nick)
+    if had or cleared:
+        bot.reply(f'Cleared AI strikes and throttle for {nick}.' if cleared and had else (
+            f'Cleared throttle for {nick}.' if cleared else f'Cleared AI strikes for {nick}.'
+        ))
+    else:
+        bot.reply(f'{nick} had no AI strikes.')
+
+
+@plugin.command('throttle')
+def throttle_cmd(bot, trigger):
+    """Admin: list, add, delete, or configure the AI volume throttle. Usage: $throttle help"""
+    if not _is_admin(bot, trigger):
+        return
+    raw = (trigger.group(2) or '').strip()
+    parts = raw.split()
+    sub = parts[0].lower() if parts else 'help'
+
+    if sub in ('help', '?'):
+        bot.reply(_THROTTLE_HELP)
+        return
+    if sub in ('on', 'enable'):
+        cfg = _throttle_settings(bot)
+        cfg['enabled'] = True
+        bot.memory['grok_throttle_settings'] = cfg
+        _throttle_save_settings(bot)
+        bot.reply('Auto-throttle is on.')
+        return
+    if sub in ('off', 'disable'):
+        cfg = _throttle_settings(bot)
+        cfg['enabled'] = False
+        bot.memory['grok_throttle_settings'] = cfg
+        _throttle_save_settings(bot)
+        bot.reply('Auto-throttle is off. Manual throttles still apply.')
+        return
+    if sub == 'list':
+        for line in _throttle_list_lines(bot):
+            bot.say(line, trigger.sender if not _is_pm(trigger) else trigger.nick)
+        return
+    if sub == 'set':
+        if len(parts) != 4:
+            bot.reply('Usage: $throttle set <requests> <seconds> <minutes>')
+            return
+        try:
+            requests, seconds, minutes = int(parts[1]), int(parts[2]), int(parts[3])
+        except ValueError:
+            bot.reply('Usage: $throttle set <requests> <seconds> <minutes> (all numbers)')
+            return
+        if requests < 1 or seconds < 1 or minutes < 1:
+            bot.reply('requests, seconds, and minutes must be at least 1.')
+            return
+        if requests > 1000 or seconds > 86400 or minutes > 1440:
+            bot.reply('That is out of range (requests ≤ 1000, seconds ≤ 86400, minutes ≤ 1440).')
+            return
+        cfg = _throttle_settings(bot)
+        cfg['requests'] = requests
+        cfg['window_s'] = seconds
+        cfg['duration_min'] = minutes
+        bot.memory['grok_throttle_settings'] = cfg
+        _throttle_save_settings(bot)
+        bot.reply(
+            f'OK, auto-throttle is {requests} requests in {seconds}s, then {minutes} minutes.'
+        )
+        return
+    if sub == 'add':
+        if len(parts) < 2:
+            bot.reply('Usage: $throttle add <nick> [minutes|perm]')
+            return
+        minutes, err = _parse_throttle_minutes(parts[2] if len(parts) > 2 else None)
+        if err:
+            bot.reply(err)
+            return
+        if len(parts) > 3:
+            bot.reply('Usage: $throttle add <nick> [minutes|perm]')
+            return
+        ok, msg = _throttle_add_manual(
+            bot, parts[1], minutes, added_by=str(trigger.nick),
+        )
+        bot.reply(msg)
+        return
+    if sub in ('del', 'clear', 'delete', 'remove'):
+        if len(parts) < 2:
+            bot.reply(f'Usage: $throttle {sub} <nick>')
+            return
+        nick = parts[1]
+        n = _throttle_clear_nick(bot, nick)
+        bot.reply(
+            f'Cleared throttle for {nick}.' if n else f'{nick} is not throttled.'
+        )
+        return
+    bot.reply(_THROTTLE_HELP)

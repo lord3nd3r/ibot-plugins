@@ -797,6 +797,214 @@ def test_repeat_retry_does_not_keep_discarded_answer_citations(ai, stateful_ai_b
     assert 'discarded.example' not in reply
 
 
+
+# --- AI volume throttle -----------------------------------------------------
+
+class _ThrottleBot:
+    def __init__(self, owner='End3r', admins=None, users=None, db_path=None):
+        self.memory = {}
+        if db_path:
+            self.memory['grok_db_path'] = str(db_path)
+        self.notices = []
+        self.replies = []
+        self.said = []
+        self.users = users or {}
+        self.config = SimpleNamespace(
+            core=SimpleNamespace(owner=owner, admins=list(admins or [])),
+        )
+        self.logger = logging.getLogger('ai-multi-test')
+
+    def notice(self, text, dest=None):
+        self.notices.append((text, dest))
+
+    def reply(self, text):
+        self.replies.append(text)
+
+    def say(self, text, dest=None):
+        self.said.append((text, dest))
+
+
+def _thr_trig(nick='bob', account=None, admin=False, owner=False,
+              sender='#cy', is_relayed=False, relay_network='', group2=''):
+    t = SimpleNamespace(
+        nick=nick, account=account, admin=admin, owner=owner,
+        sender=sender, is_relayed=is_relayed, is_privmsg=not str(sender).startswith('#'),
+        relay_network=relay_network, hostmask=None,
+    )
+    t.group = lambda n=0, _g=group2: _g if n == 2 else ({3: (_g.split()[0] if _g else None)}.get(n))
+    return t
+
+
+def _feed(ai, bot, trig, n, start=1_000_000.0, step=1.0):
+    dropped = 0
+    for i in range(n):
+        if ai._ai_throttle_gate(bot, trig, now=start + i * step):
+            dropped += 1
+    return dropped
+
+
+def test_throttle_allows_eight_then_locks_on_ninth(ai):
+    bot = _ThrottleBot()
+    trig = _thr_trig('tr0n')
+    assert _feed(ai, bot, trig, 8) == 0
+    assert bot.notices == []
+    assert ai._ai_throttle_gate(bot, trig, now=1_000_000.0 + 8) is True
+    assert bot.notices == [("Easy there, you're throttled for 10 min.", 'tr0n')]
+    # still locked a minute later; one reminder, then silence
+    assert ai._ai_throttle_gate(bot, trig, now=1_000_060.0) is True
+    assert bot.notices[-1] == ('Still throttled, 9 min left.', 'tr0n')
+    assert ai._ai_throttle_gate(bot, trig, now=1_000_061.0) is True
+    assert len(bot.notices) == 2
+    # expired after 10 minutes from the 9th request
+    assert ai._ai_throttle_gate(bot, trig, now=1_000_000.0 + 8 + 10 * 60) is False
+
+
+def test_throttle_skips_admin_and_owner_auto(ai):
+    bot = _ThrottleBot(owner='End3r', admins=['alice'])
+    owner = _thr_trig('End3r', owner=True)
+    admin = _thr_trig('alice', admin=True)
+    assert _feed(ai, bot, owner, 20) == 0
+    assert _feed(ai, bot, admin, 20) == 0
+    assert bot.notices == []
+
+
+def test_throttle_owner_cannot_be_manual_but_admin_can(ai):
+    bot = _ThrottleBot(owner='End3r', admins=['alice'])
+    ok, msg = ai._throttle_add_manual(bot, 'End3r', 10, added_by='alice')
+    assert ok is False
+    assert 'owner' in msg.lower()
+    ok, msg = ai._throttle_add_manual(bot, 'alice', 5, added_by='bob')
+    assert ok is True
+    assert '5 min' in msg
+    trig = _thr_trig('alice', admin=True)
+    assert ai._ai_throttle_gate(bot, trig, now=1_000_000.0) is True
+    assert bot.notices[0][0].startswith('Still throttled')
+
+
+def test_throttle_repeat_doubles_capped_at_one_hour(ai):
+    bot = _ThrottleBot()
+    trig = _thr_trig('spammer')
+    t0 = 1_000_000.0
+    assert _feed(ai, bot, trig, 9, start=t0) == 1
+    rec = bot.memory['grok_throttle_auto']['local:spammer']
+    assert rec['duration_s'] == 600
+    # after it expires, flood again 20 min later (within 1 hour) -> 20 min
+    t1 = t0 + 8 + 600 + 20 * 60
+    assert _feed(ai, bot, trig, 9, start=t1) == 1
+    rec = bot.memory['grok_throttle_auto']['local:spammer']
+    assert rec['duration_s'] == 1200
+    t2 = t1 + 8 + 1200 + 20 * 60
+    assert _feed(ai, bot, trig, 9, start=t2) == 1
+    rec = bot.memory['grok_throttle_auto']['local:spammer']
+    assert rec['duration_s'] == 2400
+    # Start the next flood shortly after expiry so it is still within 1 hour.
+    t3 = t2 + 8 + 2400 + 30
+    assert _feed(ai, bot, trig, 9, start=t3) == 1
+    rec = bot.memory['grok_throttle_auto']['local:spammer']
+    assert rec['duration_s'] == 3600  # cap
+
+
+def test_throttle_relay_counts_per_inner_nick(ai):
+    bot = _ThrottleBot()
+    a = _thr_trig('alice', is_relayed=True, relay_network='libera', sender='#cy')
+    b = _thr_trig('bob', is_relayed=True, relay_network='libera', sender='#cy')
+    assert _feed(ai, bot, a, 9) == 1
+    assert _feed(ai, bot, b, 8) == 0
+    # no NOTICE to a relayed nick (can't reach them on this side)
+    assert bot.notices == []
+    # alice is throttled; bob still has only 8 hits (do not record another)
+    assert ai._throttle_active_rec(bot, 'libera:alice', now=1_000_020.0) is not None
+    assert ai._throttle_active_rec(bot, 'libera:bob', now=1_000_020.0) is None
+
+
+def test_throttle_prefers_nickserv_account(ai):
+    bot = _ThrottleBot()
+    t1 = _thr_trig('Bob', account='bobacct')
+    t2 = _thr_trig('Bobby', account='bobacct')
+    assert _feed(ai, bot, t1, 9) == 1
+    # same account, different nick, already throttled
+    assert ai._ai_throttle_gate(bot, t2, now=1_000_020.0) is True
+
+
+def test_throttle_off_does_not_auto_lock(ai):
+    bot = _ThrottleBot()
+    cfg = ai._throttle_settings(bot)
+    cfg['enabled'] = False
+    trig = _thr_trig('bob')
+    assert _feed(ai, bot, trig, 20) == 0
+    # a manual throttle still applies while auto is off
+    ok, _ = ai._throttle_add_manual(bot, 'bob', 10, added_by='End3r')
+    assert ok is True
+    assert ai._ai_throttle_gate(bot, trig, now=1_000_000.0) is True
+
+
+def test_throttle_commands_list_add_del_set_help(ai, monkeypatch):
+    bot = _ThrottleBot(admins=['alice'])
+    monkeypatch.setattr(ai, '_is_admin', lambda b, t: True)
+    admin = _thr_trig('alice', admin=True, group2='help')
+    ai.throttle_cmd(bot, admin)
+    assert any(' $throttle list' in r or r.startswith('$throttle list') for r in bot.replies)
+
+    admin = _thr_trig('alice', admin=True, group2='add bob 15')
+    ai.throttle_cmd(bot, admin)
+    assert bot.replies[-1] == 'Throttled bob for 15 min.'
+    admin = _thr_trig('alice', admin=True, group2='list')
+    ai.throttle_cmd(bot, admin)
+    assert any('bob:' in (line[0] if isinstance(line, tuple) else line) and 'manual' in (line[0] if isinstance(line, tuple) else line) for line in bot.said)
+    admin = _thr_trig('alice', admin=True, group2='del bob')
+    ai.throttle_cmd(bot, admin)
+    assert bot.replies[-1] == 'Cleared throttle for bob.'
+    admin = _thr_trig('alice', admin=True, group2='clear bob')
+    ai.throttle_cmd(bot, admin)
+    assert bot.replies[-1] == 'bob is not throttled.'
+    admin = _thr_trig('alice', admin=True, group2='set 9 45 12')
+    ai.throttle_cmd(bot, admin)
+    assert bot.replies[-1] == 'OK, auto-throttle is 9 requests in 45s, then 12 minutes.'
+    admin = _thr_trig('alice', admin=True, group2='off')
+    ai.throttle_cmd(bot, admin)
+    assert 'off' in bot.replies[-1]
+    admin = _thr_trig('alice', admin=True, group2='on')
+    ai.throttle_cmd(bot, admin)
+    assert bot.replies[-1] == 'Auto-throttle is on.'
+    # non-admin is ignored
+    monkeypatch.setattr(ai, '_is_admin', lambda b, t: False)
+    before = list(bot.replies)
+    ai.throttle_cmd(bot, _thr_trig('mallory', group2='list'))
+    assert bot.replies == before
+
+
+def test_throttle_add_perm_and_manual_persists(ai, tmp_path):
+    db = tmp_path / 'grok.sqlite3'
+    bot = _ThrottleBot(admins=['alice'], db_path=db)
+    ai._init_db(bot)
+    ok, msg = ai._throttle_add_manual(bot, 'carol', 0, added_by='alice')
+    assert ok is True
+    assert 'permanently' in msg
+    cfg = ai._throttle_settings(bot)
+    cfg['requests'] = 12
+    cfg['window_s'] = 90
+    cfg['duration_min'] = 15
+    bot.memory['grok_throttle_settings'] = cfg
+    ai._throttle_save_settings(bot)
+    # auto throttle should not be written
+    _feed(ai, bot, _thr_trig('dave'), 13, start=1_000_000.0)
+    assert ai._throttle_active_rec(bot, 'local:dave', now=1_000_020.0) is not None
+
+    bot2 = _ThrottleBot(admins=['alice'], db_path=db)
+    ai._init_db(bot2)
+    rec = ai._throttle_active_rec(bot2, 'local:carol', now=2_000_000.0)
+    assert rec is not None
+    assert rec['reason'] == 'manual'
+    assert rec['expires_at'] == 0
+    # settings survived
+    cfg2 = ai._throttle_settings(bot2)
+    assert cfg2['requests'] == 12
+    assert cfg2['window_s'] == 90
+    assert cfg2['duration_min'] == 15
+    # auto dave should not have survived the new bot / rehash
+    assert ai._throttle_active_rec(bot2, 'local:dave', now=2_000_000.0) is None
+
+
 # --- $aipardon --------------------------------------------------------------
 
 def test_aipardon_clears_speaker_keyed_strikes(ai, monkeypatch):

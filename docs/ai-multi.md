@@ -136,7 +136,13 @@ Load it once with `$load ai-multi` (owner); after updating the file, `$reload ai
 |---------|-------------|
 | `$aihistory` | Show the last prompt sent to the model (PM only) |
 | `$aistats` | AI health counters (always replied by PM) |
-| `$aipardon <nick>` | Clear a nick's AI speed-limit strikes and 24h ignore |
+| `$throttle list` | Who is throttled, with time left and reason (auto/manual) |
+| `$throttle add <nick> [minutes\|perm]` | Manually throttle someone (default duration, or `0`/`perm` for permanent) |
+| `$throttle del <nick>` | Remove a throttle (`clear` is an alias) |
+| `$throttle set <requests> <seconds> <minutes>` | Change auto-throttle thresholds |
+| `$throttle on\|off` | Enable or disable auto-throttle (manual throttles still apply) |
+| `$throttle help` | Usage |
+| `$aipardon <nick>` | Clear a nick's leftover speed-limit strikes and any throttle |
 | `$testapi` | Test the Grok API directly |
 | `$showextract` | Show the last fact-extraction API response |
 
@@ -295,7 +301,7 @@ Place and zone questions use the same clock when the name is recognized (`Japan`
 
 `what about in the movie?` is ordinary chat, not a clock. If an explicit time question names a place the bot does not know, it says so and does **not** answer in your zone. `CST`, `IST`, `AST`, `BST`, `GST`, and whole countries with several zones (`Australia`, `USA`) are called ambiguous instead of guessed. Sunrise and sunset still go to the model.
 
-Local clock replies do not enter the AI queue, so a backed-up channel does not drop them. Flood strikes and a 1.5 second repeat guard still apply. The cause of the 7 Nov 2026 Sydney silence (no reply, then a later successful Sydney question) was not in the IRC raw log and is not claimed to be fixed by a particular gate; those questions are simply no longer model calls.
+Local clock replies do not enter the AI queue, so a backed-up channel does not drop them. The volume throttle and a 1.5 second repeat guard still apply. The cause of the 7 Nov 2026 Sydney silence (no reply, then a later successful Sydney question) was not in the IRC raw log and is not claimed to be fixed by a particular gate; those questions are simply no longer model calls.
 
 **Examples:**
 ```
@@ -514,19 +520,18 @@ The system prompt instructs the bot to:
 
 ## 🚦 Rate Limits & Bot Loops
 
-Bot admins are exempt from all of these.
+Volume only — never content. Throttles apply to AI replies, not to other plugins' commands.
 
 | Limit | Default | Behaviour |
 |-------|---------|-----------|
-| Burst strikes | more than 5 AI requests per 60s per user | Warning and 60s pause (strike); the 3rd strike within 24h ignores the user for 24 hours. `$aipardon <nick>` clears it |
-| Per user | 8 AI requests per 60s | Extra requests are dropped; one private "slow down" notice per window (never for relayed users) |
+| Auto-throttle | more than 8 AI requests in 60s, per person, across all channels | That person is throttled for 10 minutes. One private NOTICE (`Easy there, you're throttled for 10 min.`), then silent ignore. At most one reminder NOTICE if they keep hammering. A repeat within 1 hour doubles the duration, capped at 1 hour. Counted by NickServ account when known, otherwise nick (relayed lines use the inner nick + network). `$throttle` configures this; settings survive rehash, auto-throttles do not |
 | Per channel | 20 AI requests per 60s | Extra requests are dropped silently |
 | Pending per channel | 3 queued or in-flight | Extra AI requests are dropped. The user gets one private notice every 30s. Local clock answers do not use this queue |
 | Stale replies | 25s chat / 75s search & review / 15s chime-in | A reply not ready in time, or superseded by the same speaker's newer request, is dropped. A direct request also gets one private notice every 30s. An empty model reply does the same |
 
-The burst check runs first, so in practice a user who sends 6 AI requests within 60s gets a strike before reaching the 8-per-minute limit. Replies in one channel go out in request order.
+The owner and bot admins (NickServ-based) are never auto-throttled. An admin may `$throttle add` another admin; the owner can never be throttled. Manual throttles persist across rehash. `$throttle off` disables only auto-throttle. `$aipardon <nick>` also clears a throttle. Relayed users are not sent NOTICEs (they are not local nicks). Replies in one channel go out in request order. The old 5-in-60s burst / 24-hour ignore is gone: recent logs showed legit chats (up to 7 AI requests in 60s) that it would have tripped.
 
-**Relays.** Lines from relay bots are unwrapped so the inner speaker is treated as the user: `<nick/network> text` and `<nick@network> text` are recognised from any sender; a bare `<nick> text` or `[Net] <nick> text` (and relayed `/me` actions) only from a nick in `relay_nicks`. Relayed users are rate-limited by nick plus network. After 30 back-to-back replies to one relayed speaker (each within 60s) the bot goes quiet for them, breaking relay ping-pong.
+**Relays.** Lines from relay bots are unwrapped so the inner speaker is treated as the user: `<nick/network> text` and `<nick@network> text` are recognised from any sender; a bare `<nick> text` or `[Net] <nick> text` (and relayed `/me` actions) only from a nick in `relay_nicks`. Relayed users are rate-limited and auto-throttled by nick plus network, not by the relay bot, so one spammer cannot throttle everyone on that relay. After 30 back-to-back replies to one relayed speaker (each within 60s) the bot goes quiet for them, breaking relay ping-pong. That loop guard is unchanged.
 
 **Other AI bots** (`ai_bot_nicks`): the bot never chimes in on them and does not answer them with API error messages.
 
