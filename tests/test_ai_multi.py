@@ -1,6 +1,9 @@
 """Tests for helpers, intent decisions, dispatch guards and reset persistence in ai-multi.py."""
 
 import logging
+import re
+import datetime
+import time
 import threading
 from collections import deque
 from types import SimpleNamespace
@@ -1573,3 +1576,279 @@ def test_non_moo_action_playful_fallbacks(ai):
 def test_default_system_prompt_plays_along(ai):
     prompt = ai.AiMultiSection.system_prompt.default
     assert 'play along and escalate it instead of shutting the joke down' in prompt
+
+
+class _RemindTrigger:
+    def __init__(self, args, nick='End3r', sender='#Cyberspace'):
+        self._args = args
+        self.nick = nick
+        self.sender = sender
+
+    def group(self, n):
+        return self._args if n == 2 else None
+
+
+def test_reminder_where_labels(ai):
+    assert ai._reminder_where('#Cyberspace') == '#Cyberspace'
+    assert ai._reminder_where('&local') == '&local'
+    assert ai._reminder_where('End3r') == '(PM)'
+    assert ai._reminder_where('') == '?'
+    assert ai._reminder_where(None) == '?'
+
+
+def test_remind_set_and_list_show_channel(ai, stateful_ai_bot):
+    bot = stateful_ai_bot
+    ai.remind(bot, _RemindTrigger('2h do the daily', sender='#Cyberspace'))
+    ai.remind(bot, _RemindTrigger('3h do the daily', sender='#computertech'))
+    ai.remind(bot, _RemindTrigger('4h check oven', sender='End3r'))
+    set_lines = [r for r in bot.replies if 'set in' in r]
+    assert len(set_lines) == 3
+    assert 'set in #Cyberspace!' in set_lines[0]
+    assert 'set in #computertech!' in set_lines[1]
+    assert 'set in (PM)!' in set_lines[2]
+
+    bot.replies.clear()
+    ai.remind(bot, _RemindTrigger('list', sender='#Cyberspace'))
+    assert len(bot.replies) == 1
+    line = bot.replies[0]
+    assert 'Your active reminders:' in line
+    parts = line.split(' | ')
+    assert re.search(r'\[1\] #Cyberspace in \S+( \S+)?: "do the daily"$', parts[0])
+    assert re.search(r'\[2\] #computertech in \S+( \S+)?: "do the daily"$', parts[1])
+    assert re.search(r'\[3\] \(PM\) in \S+( \S+)?: "check oven"$', parts[2])
+
+
+def test_parse_remind_clock_forms(ai):
+    assert ai._parse_remind_clock('4pm blah') == ('', 16, 0, 'blah')
+    assert ai._parse_remind_clock('4:30pm blah') == ('', 16, 30, 'blah')
+    assert ai._parse_remind_clock('4:30 pm blah') == ('', 16, 30, 'blah')
+    assert ai._parse_remind_clock('16:00 blah') == ('', 16, 0, 'blah')
+    assert ai._parse_remind_clock('12am x') == ('', 0, 0, 'x')
+    assert ai._parse_remind_clock('12pm x') == ('', 12, 0, 'x')
+    assert ai._parse_remind_clock('tomorrow 9am do the daily') == ('tomorrow', 9, 0, 'do the daily')
+    assert ai._parse_remind_clock('4PM BLAH') == ('', 16, 0, 'BLAH')
+    for dur in ('12h do', '1h30m x', '2d x', '45s x', '10m x'):
+        assert ai._parse_remind_clock(dur) is None, dur
+
+
+def test_next_clock_time_rolls_to_tomorrow(ai):
+    # 2026-12-09 03:00 UTC == 2026-12-08 21:00 CST
+    now = datetime.datetime(2026, 12, 9, 3, 0, tzinfo=datetime.timezone.utc)
+    chi = ai.ZoneInfo('America/Chicago')
+    past = ai._next_clock_time_utc('America/Chicago', 16, 0, '', now)
+    assert datetime.datetime.fromtimestamp(past, chi) == datetime.datetime(2026, 12, 9, 16, 0, tzinfo=chi)
+    future = ai._next_clock_time_utc('America/Chicago', 22, 0, '', now)
+    assert datetime.datetime.fromtimestamp(future, chi) == datetime.datetime(2026, 12, 8, 22, 0, tzinfo=chi)
+    tmr = ai._next_clock_time_utc('America/Chicago', 9, 0, 'tomorrow', now)
+    assert datetime.datetime.fromtimestamp(tmr, chi) == datetime.datetime(2026, 12, 9, 9, 0, tzinfo=chi)
+
+
+def _remind_bot(ai, tmp_path):
+    import test_ai_multi as _t
+    bot = _t.stateful_ai_bot(ai, tmp_path)
+    bot.notices = []
+    bot.notice = lambda text, dest=None: bot.notices.append(text)
+    return bot
+
+
+def test_remind_clock_time_uses_saved_timezone(ai, tmp_path):
+    bot = _remind_bot(ai, tmp_path)
+    ai._db_set_user_pref(bot, 'End3r', tz='America/Chicago')
+    ai.remind(bot, _RemindTrigger('tomorrow 9am do the daily', sender='#Cyberspace'))
+    assert len(bot.replies) == 1
+    line = bot.replies[0]
+    assert 'set in #Cyberspace!' in line
+    assert '09:00 C' in line and '15:00 UTC' in line
+    rows = ai._db_list_user_reminders(bot, 'End3r')
+    assert len(rows) == 1
+    local = datetime.datetime.fromtimestamp(rows[0]['remind_at'], ai.ZoneInfo('America/Chicago'))
+    assert (local.hour, local.minute) == (9, 0)
+
+
+def test_remind_clock_time_without_timezone_sends_notice(ai, tmp_path, monkeypatch):
+    bot = _remind_bot(ai, tmp_path)
+    monkeypatch.setattr(ai, '_weather_location_zone', lambda bot, nick: None)
+    ai.remind(bot, _RemindTrigger('4pm blah', nick='Notz', sender='#Cyberspace'))
+    assert bot.replies == []
+    assert len(bot.notices) == 1
+    assert 'timezone' in bot.notices[0]
+    assert ai._db_list_user_reminders(bot, 'Notz') == []
+    # durations still work without a timezone
+    ai.remind(bot, _RemindTrigger('12h blah', nick='Notz', sender='#Cyberspace'))
+    assert len(ai._db_list_user_reminders(bot, 'Notz')) == 1
+    assert 'set in #Cyberspace!' in bot.replies[-1]
+    assert 'UTC)' in bot.replies[-1]
+
+
+def test_remind_list_unknown_channel_shows_question_mark(ai):
+    assert ai._reminder_where(None) == '?'
+    assert ai._reminder_where('   ') == '?'
+
+
+class _NLRemindLine:
+    def __init__(self, line, nick='End3r', sender='#Cyberspace'):
+        self.line = line
+        self.nick = nick
+        self.sender = sender
+
+    def group(self, n=0):
+        return self.line if n == 0 else None
+
+
+def _nlr_bot(ai, tmp_path, tz='America/Chicago'):
+    import test_ai_multi as _t
+    bot = _t.stateful_ai_bot(ai, tmp_path)
+    bot.notices = []
+    bot.notice = lambda text, dest=None: bot.notices.append(text)
+    if tz:
+        ai._db_set_user_pref(bot, 'End3r', tz=tz)
+    return bot
+
+
+def test_nl_remind_parse_examples(ai):
+    P = lambda x: ai._nl_remind_parse(x, 'glitchy')
+    assert P('glitchy remind me to do the daily at 4pm') == ('set', '4pm', 'do the daily', None)
+    assert P('glitchy remind me to do the daily in 2 hours') == ('set', '2h', 'do the daily', None)
+    assert P('glitchy remind me to do the daily in 30m') == ('set', '30m', 'do the daily', None)
+    assert P('glitchy remind me to do the daily tomorrow 9am') == ('set', 'tomorrow 9am', 'do the daily', None)
+    assert P('glitchy remind me to do the daily at 16:00') == ('set', '16:00', 'do the daily', None)
+    assert P('glitchy, remind me in 2h to do the daily') == ('set', '2h', 'do the daily', None)
+    assert P('remind me to X at 4pm glitchy') == ('set', '4pm', 'X', None)
+    assert P('glitchy remind me to do the daily') == ('ask', 'do the daily', None)
+    assert P('glitchy remind me to buy 2 apples') == ('ask', 'buy 2 apples', None)
+    assert P('glitchy what are my reminders') == ('list',)
+    assert P('glitchy cancel reminder 107') == ('del', '107')
+    assert P('glitchy tell me a joke') is None
+    assert P('the glitchy remind me thing') is None
+    # No "glitch" alias: a line starting with "glitch," is not stripped as an address.
+    assert ai._nl_remind_strip_address('glitch, remind me to x', 'glitchy') == 'glitch, remind me to x'
+
+
+def test_nl_remind_sets_lists_cancels(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    for line in ('glitchy remind me to do the daily at 4pm',
+                 'glitchy, remind me in 2h to do the daily',
+                 'remind me to X at 4pm glitchy'):
+        assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert len(bot.replies) == 3
+    for r in bot.replies:
+        assert 'set in #Cyberspace!' in r and 'CST / ' in r and 'UTC)' in r
+    assert '"do the daily"' in bot.replies[0]
+    assert '"do the daily"' in bot.replies[1]
+    assert '"X"' in bot.replies[2]
+    bot.replies.clear()
+    line = 'glitchy what are my reminders'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert bot.replies[0].startswith('End3r: Your active reminders:') or 'Your active reminders:' in bot.replies[0]
+    assert '#Cyberspace' in bot.replies[0]
+    bot.replies.clear()
+    line = 'glitchy cancel reminder 2'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert 'Cancelled reminder #2.' in bot.replies[0]
+    assert len(ai._db_list_user_reminders(bot, 'End3r')) == 2
+
+
+def test_nl_remind_no_time_asks_and_followup_completes(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    line = 'glitchy remind me to do the daily'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert bot.replies == ['End3r: When? e.g. "at 4pm", "in 2h" or "tomorrow 9am"']
+    assert ai._db_list_user_reminders(bot, 'End3r') == []
+    bot.replies.clear()
+    line = 'glitchy at 4pm'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert 'set in #Cyberspace!' in bot.replies[0] and '"do the daily"' in bot.replies[0]
+    rows = ai._db_list_user_reminders(bot, 'End3r')
+    assert len(rows) == 1
+    local = datetime.datetime.fromtimestamp(rows[0]['remind_at'], ai.ZoneInfo('America/Chicago'))
+    assert (local.hour, local.minute) == (16, 0)
+
+
+def test_nl_remind_pending_expires_and_other_line_clears(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    line = 'glitchy remind me to do the daily'
+    ai._nl_remind_try(bot, _NLRemindLine(line), line)
+    store = bot.memory['grok_nl_remind_pending']
+    key = ('#cyberspace', 'end3r')
+    msg, ts = store[key][:2]
+    store[key] = (msg, ts - 121) + tuple(store[key][2:])
+    bot.replies.clear()
+    follow = 'glitchy in 2h'
+    assert ai._nl_remind_try(bot, _NLRemindLine(follow), follow) is False
+    assert bot.replies == []
+    # an unrelated addressed line clears the pending ask
+    ai._nl_remind_try(bot, _NLRemindLine(line), line)
+    assert key in store
+    assert ai._nl_remind_try(bot, _NLRemindLine('glitchy tell me a joke'), 'glitchy tell me a joke') is False
+    assert key not in store
+
+
+def test_nl_remind_clock_without_timezone_notice(ai, tmp_path, monkeypatch):
+    bot = _nlr_bot(ai, tmp_path, tz=None)
+    monkeypatch.setattr(ai, '_weather_location_zone', lambda bot, nick: None)
+    line = 'glitchy remind me to do the daily at 4pm'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert bot.replies == []
+    assert len(bot.notices) == 1 and 'timezone' in bot.notices[0]
+
+
+def test_nl_remind_set_a_reminder_phrasings(ai):
+    P = lambda x: ai._nl_remind_parse(x, 'glitchy')
+    assert P('glitchy set a reminder in 1 minute. Test') == ('set', '1m', 'Test', None)
+    assert P('glitchy set a reminder for me in 2h: Test') == ('set', '2h', 'Test', None)
+    assert P('glitchy make a reminder tomorrow 9am to do the daily') == ('set', 'tomorrow 9am', 'do the daily', None)
+    assert P('glitchy reminder: in 30m check oven') == ('set', '30m', 'check oven', None)
+    assert P('glitchy remind Golden1 in 5m to do the daily') == ('set', '5m', 'do the daily', 'Golden1')
+    assert P('glitchy can you set a reminder in 10 minutes to stretch') == ('set', '10m', 'stretch', None)
+    assert P('glitchy I set a reminder yesterday') is None
+
+
+def test_nl_set_a_reminder_is_stored_and_confirmed_with_channel(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    line = 'glitchy set a reminder in 1 minute. Test'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert len(bot.replies) == 1
+    r = bot.replies[0]
+    assert 'set in #Cyberspace!' in r and 'CST / ' in r and 'UTC)' in r and '"Test"' in r
+    rows = ai._db_list_user_reminders(bot, 'End3r')
+    assert len(rows) == 1 and rows[0]['message'] == 'Test'
+    assert 30 < rows[0]['remind_at'] - time.time() <= 61
+
+
+def test_nl_remind_other_nick_sets_for_that_nick(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    line = 'glitchy remind Golden1 in 5m to do the daily'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert "I'll remind Golden1 in" in bot.replies[0]
+    assert len(ai._db_list_user_reminders(bot, 'Golden1')) == 1
+    assert ai._db_list_user_reminders(bot, 'End3r') == []
+
+
+def test_reminders_worker_delivers_after_simulated_rehash(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    sent = []
+    bot.say = lambda text, target: sent.append((target, text))
+    # Old generation: worker started, then shutdown() set its stop event (rehash).
+    old_stop = threading.Event()
+    bot.memory['grok_worker_stop'] = old_stop
+    old = threading.Thread(target=ai._reminders_worker_loop, args=(bot, old_stop), daemon=True,
+                           name='grok_reminders_worker')
+    old.start()
+    old_stop.set()
+    old.join(timeout=6)
+    assert not old.is_alive()
+    bot.memory['grok_reminders_worker_thread'] = old
+    # Rehash's new setup() replaced the stop event but (say) its worker died.
+    bot.memory['grok_worker_stop'] = threading.Event()
+
+    ai._db_add_reminder(bot, 'End3r', '#Cyberspace', 'Test', time.time() - 1)
+    assert ai._ensure_reminders_worker(bot) is True
+    new = bot.memory['grok_reminders_worker_thread']
+    assert new is not old and new.is_alive()
+    deadline = time.time() + 8
+    while time.time() < deadline and not sent:
+        time.sleep(0.1)
+    bot.memory['grok_worker_stop'].set()
+    new.join(timeout=6)
+    assert sent and sent[0][0] == '#Cyberspace' and 'Reminder: Test' in sent[0][1]
+    assert ai._db_list_user_reminders(bot, 'End3r') == []
