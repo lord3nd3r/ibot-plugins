@@ -2221,6 +2221,11 @@ def _init_db(bot):
         'CREATE INDEX IF NOT EXISTS idx_grok_reminders_due '
         'ON grok_reminders (remind_at, status)'
     )
+    try:
+        # Nick as typed, for delivery casing (nick itself stays lowercase for lookups).
+        c.execute('ALTER TABLE grok_reminders ADD COLUMN nick_display TEXT')
+    except sqlite3.OperationalError:
+        pass
     c.execute('''
         CREATE TABLE IF NOT EXISTS grok_channel_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4005,6 +4010,11 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
             pass
 
         reply = (reply or '').replace('\x01', '')
+        try:
+            _rem_src = getattr(trigger, 'plain', None) or (trigger.group(0) if trigger else '') or ''
+            reply = _strip_fake_reminder_confirmation(reply, _rem_src)
+        except Exception:
+            pass
         dest_channel = target_channel if target_channel else trigger.sender
         try:
             _src = getattr(trigger, 'plain', None) or (trigger.group(0) if trigger else '') or ''
@@ -5338,14 +5348,15 @@ def _db_count_pending_reminders(bot, nick=None, channel=None):
         return 0
 
 
-def _db_add_reminder(bot, nick, channel, message, remind_at):
+def _db_add_reminder(bot, nick, channel, message, remind_at, nick_display=None):
     try:
         with _DBContext(bot) as conn:
             c = conn.cursor()
             c.execute(
-                '''INSERT INTO grok_reminders (nick, channel, message, remind_at, created_at, status)
-                   VALUES (?, ?, ?, ?, ?, 'pending')''',
-                (nick.lower(), channel, message, float(remind_at), _utcnow_iso())
+                '''INSERT INTO grok_reminders (nick, channel, message, remind_at, created_at, status, nick_display)
+                   VALUES (?, ?, ?, ?, ?, 'pending', ?)''',
+                (nick.lower(), channel, message, float(remind_at), _utcnow_iso(),
+                 str(nick_display or nick))
             )
             return c.lastrowid
     except Exception:
@@ -5359,7 +5370,7 @@ def _db_get_due_reminders(bot):
         with _DBContext(bot) as conn:
             c = conn.cursor()
             c.execute(
-                '''SELECT id, nick, channel, message, remind_at, created_at
+                '''SELECT id, nick, channel, message, remind_at, created_at, nick_display
                    FROM grok_reminders
                    WHERE status = 'pending' AND remind_at <= ?
                    ORDER BY remind_at ASC LIMIT ?''',
@@ -5374,7 +5385,8 @@ def _db_get_due_reminders(bot):
                     'channel': r[2],
                     'message': r[3],
                     'remind_at': r[4],
-                    'created_at': r[5]
+                    'created_at': r[5],
+                    'nick_display': r[6] if len(r) > 6 else None,
                 })
             return reminders
     except Exception:
@@ -5471,6 +5483,75 @@ def _ensure_reminders_worker(bot):
         return False
 
 
+_REMINDER_WORD_RE = re.compile(r'\b(?:remind|reminds|reminded|reminders?|timers?|alarms?)\b', re.IGNORECASE)
+_FAKE_REMINDER_CONFIRM_RE = re.compile(
+    r'(?:\u23f0\s*)?\breminders?\s*#\s*\d+\s+(?:set|created|scheduled|added|saved)\b'
+    r'|\u23f0\s*reminder\b'
+    r'|\b(?:set|created|scheduled)\s+(?:a\s+|the\s+|your\s+)?(?:reminder|timer|alarm)\b'
+    r'|^\s*(?:your\s+)?(?:reminders?|timers?|alarms?)\s*:'
+    r'|\bstill\s+(?:got|have)\s+#\s*\d+'
+    r'|#\s*\d+\b[^\n]{0,80}\b(?:left|pending)\b',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _reminder_ai_context_note(bot, trigger):
+    """System note with the speaker's REAL pending reminders, for AI requests
+    that mention reminders/timers/alarms but were not handled in code."""
+    try:
+        rows = _db_list_user_reminders(bot, trigger.nick)
+    except Exception:
+        rows = []
+    now = time.time()
+    if rows:
+        parts = []
+        for r in rows[:REMINDER_LIST_MAX + 5]:
+            left = _format_duration_short(max(0, r['remind_at'] - now))
+            parts.append(f"[#{r['id']}] {_reminder_where(r.get('channel'))} in {left}: \"{r['message']}\"")
+        real = "; ".join(parts)
+    else:
+        real = "none"
+    return (
+        f"REMINDERS (real data from the database) for {trigger.nick}: {real}.\n"
+        "You cannot create, cancel, list or confirm reminders, timers or alarms yourself, and you must "
+        "never claim one was set, cancelled or is pending. Do not invent reminder ids or countdowns. "
+        "If they want one, tell them how to ask, e.g. \"glitchy remind me in 5m to ...\", "
+        "\"glitchy list my timers\" or \"$remind list\" / \"$remind <time> <message>\" / \"$remind del <id>\". "
+        "If you mention their reminders, use only the real data above."
+    )
+
+
+def _strip_fake_reminder_confirmation(reply, trigger_text):
+    """Replace an AI reply that pretends a reminder/timer was set when none was
+    created in this request (the code paths that really create them never
+    reach the AI)."""
+    if not reply or not _REMINDER_WORD_RE.search(str(trigger_text or '')):
+        return reply
+    if not _FAKE_REMINDER_CONFIRM_RE.search(reply):
+        return reply
+    return (
+        "I didn't set a reminder for that. Try \"glitchy remind me in 5m to ...\", "
+        "\"glitchy remind me to ... at 4pm\" or \"$remind <time> <message>\"."
+    )
+
+
+def _reminder_display_nick(bot, nick, channel, nick_display=None):
+    """Nick casing for delivery: current casing from the channel user list,
+    else the nick as typed when the reminder was set, else the stored nick."""
+    low = str(nick or '').lower()
+    try:
+        if str(channel or '').startswith('#'):
+            ch = _get_channel_obj(bot, str(channel))
+            for u in (getattr(ch, 'users', None) or {}):
+                if str(u).lower() == low:
+                    return str(u)
+    except Exception:
+        pass
+    if nick_display and str(nick_display).lower() == low:
+        return str(nick_display)
+    return nick
+
+
 def _reminders_worker_loop(bot, stop_event):
     """Background worker loop checking and delivering due reminders."""
     _log(bot).info('Grok reminders worker started')
@@ -5486,6 +5567,7 @@ def _reminders_worker_loop(bot, stop_event):
                 nick = rem['nick']
                 channel = rem['channel']
                 msg = rem['message']
+                shown_nick = _reminder_display_nick(bot, nick, channel, rem.get('nick_display'))
                 
                 # Mark done in DB first to prevent duplicate sends
                 _db_mark_reminder_done(bot, rem_id)
@@ -5493,7 +5575,7 @@ def _reminders_worker_loop(bot, stop_event):
                 # Deliver reminder
                 try:
                     if channel.startswith('#'):
-                        send(bot, channel, f"{nick}: ⏰ Reminder: {msg}")
+                        send(bot, channel, f"{shown_nick}: ⏰ Reminder: {msg}")
                     else:
                         bot.say(f"⏰ Reminder: {msg}", nick)
                 except Exception:
@@ -9707,6 +9789,13 @@ def handle(bot, trigger, _intent_decided=False):
                 messages.append({"role": "system", "content": _pwr_note})
         except Exception:
             pass
+        # Reminder/timer/alarm talk that the code did not handle: give the model the
+        # real pending reminders and forbid fake confirmations.
+        try:
+            if _REMINDER_WORD_RE.search(user_message or ''):
+                messages.append({"role": "system", "content": _reminder_ai_context_note(bot, trigger)})
+        except Exception:
+            pass
 
     relevant_turns = []
     # Channel off: our own replies from unhinged sessions are left out of every context path.
@@ -10607,32 +10696,58 @@ _NL_REM_SET_RE = re.compile(
     r'^(?:(?:can|could|would|will)\s+(?:you|u|ya)\s+)?(?:please\s+|pls\s+|plz\s+)?'
     r'(?:'
     r'remind\s+me\b'
-    r'|(?:set|make|create|add|schedule)\s+(?:up\s+)?(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?reminder\b(?:\s+for\s+me\b)?'
-    r'|reminder\s*:'
+    r'|(?:set|make|create|add|schedule|start)\s+(?:up\s+)?(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?(?:reminder|timer|alarm)\b(?:\s+for\s+me\b)?'
+    r'|(?:reminder|timer|alarm)\s*:'
+    r'|(?:reminder|timer|alarm)\s+(?=(?:in|for)\s+\d|\d|at\s+\d|(?:today|tomorrow|tmrw|tmr)\b)'
     r'|remind\s+(?P<target>[A-Za-z0-9_\-\[\]\\`^{}|]+)\b'
     r')'
     r'[\s,.:!\-]*(?P<body>.*)$',
     re.IGNORECASE,
 )
+_NL_REM_NOUN = r'(?:reminders?|timers?|alarms?)'
 _NL_REM_LIST_RE = re.compile(
-    r'^(?:(?:what|which)\s+(?:are\s+)?(?:all\s+)?my\s+(?:active\s+|pending\s+)?reminders'
-    r'|(?:list|show)(?:\s+me)?\s+(?:all\s+)?my\s+(?:active\s+|pending\s+)?reminders'
-    r'|my\s+(?:active\s+|pending\s+)?reminders'
-    r'|do\s+i\s+have\s+(?:any\s+)?reminders)\s*[?!.]*$',
+    r'^(?:(?:what|which)\s+(?:are\s+)?(?:all\s+)?(?:of\s+)?my\s+(?:active\s+|pending\s+)?' + _NL_REM_NOUN +
+    r'|(?:list|show|check)(?:\s+me)?\s+(?:all\s+)?(?:of\s+)?(?:my\s+)?(?:active\s+|pending\s+)?' + _NL_REM_NOUN +
+    r'|(?:any|got\s+any)\s+(?:active\s+|pending\s+)?' + _NL_REM_NOUN +
+    r'|my\s+(?:active\s+|pending\s+)?' + _NL_REM_NOUN +
+    r'|do\s+i\s+have\s+(?:any\s+)?' + _NL_REM_NOUN +
+    r')\s*[?!.]*$',
     re.IGNORECASE,
 )
 _NL_REM_DEL_RE = re.compile(
     r'^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
-    r'(?:cancel|delete|remove|del)\s+(?:the\s+|my\s+)?reminder\s*#?\s*(?P<id>\d+)\s*[?!.]*$',
+    r'(?:cancel|delete|remove|del|clear)\s+(?:the\s+|my\s+)?(?:reminder|timer|alarm)\s*#?\s*(?P<id>\d+)\s*[?!.]*$',
+    re.IGNORECASE,
+)
+_NL_REM_DEL_NOID_RE = re.compile(
+    r'^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?'
+    r'(?:cancel|delete|remove|del|clear)\s+(?:all\s+)?(?:of\s+)?(?:the\s+|my\s+)?(?:active\s+|pending\s+)?'
+    r'(?:reminders?|timers?|alarms?)\s*[?!.]*$',
     re.IGNORECASE,
 )
 _NL_REM_DUR_UNIT = (
     r'(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)'
 )
 _NL_REM_DUR_RE = re.compile(
-    rf'(?<!\w)in\s+(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>{_NL_REM_DUR_UNIT})\b'
+    rf'(?<!\w)(?:in|for)\s+(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>{_NL_REM_DUR_UNIT})\b'
     rf'(?:\s+and\s+(?P<num2>\d+)\s*(?P<unit2>{_NL_REM_DUR_UNIT})\b)?'
     r'(?:\s+from\s+now)?',
+    re.IGNORECASE,
+)
+# Word quantities in "in a minute", "in an hour", "in a couple minutes",
+# "in a few minutes", "in half an hour".
+_NL_REM_WORD_DUR_RE = re.compile(
+    rf'(?<!\w)(?:in|for)\s+(?:'
+    rf'(?P<half>half\s+(?:an?\s+)?)(?P<hunit>{_NL_REM_DUR_UNIT})'
+    rf'|(?P<qword>(?:an?\s+)?(?:couple(?:\s+of)?|few)|an?|one)\s+(?P<qunit>{_NL_REM_DUR_UNIT})'
+    rf')\b',
+    re.IGNORECASE,
+)
+
+
+_NL_REM_BARE_DUR_RE = re.compile(
+    rf'^\s*(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>{_NL_REM_DUR_UNIT})\b'
+    rf'(?:\s+and\s+(?P<num2>\d+)\s*(?P<unit2>{_NL_REM_DUR_UNIT})\b)?',
     re.IGNORECASE,
 )
 _NL_REM_CLOCK_RE = re.compile(
@@ -10659,7 +10774,9 @@ def _nl_remind_unit(unit):
 
 def _nl_remind_clean_message(msg):
     msg = re.sub(r'\s+', ' ', (msg or '')).strip(' \t,;:.!?-')
-    msg = re.sub(r'^(?:to|that|about)\s+', '', msg, flags=re.IGNORECASE).strip()
+    msg = re.sub(r'^(?:to|that|about|for)\s+', '', msg, flags=re.IGNORECASE).strip()
+    if msg.lower() in ('for', 'in', 'to', 'at'):
+        msg = ''
     msg = re.sub(r'\s+(?:please|pls|plz)$', '', msg, flags=re.IGNORECASE).strip(' ,')
     return msg
 
@@ -10671,7 +10788,20 @@ def _nl_remind_extract_time(body):
     '2h', '30m', '4pm', '16:00', 'tomorrow 9am' (or None), and bad_day is True
     when 'tomorrow' appears without a clock time."""
     text = body or ''
-    dm = _NL_REM_DUR_RE.search(text)
+    dm = _NL_REM_DUR_RE.search(text) or _NL_REM_BARE_DUR_RE.match(text)
+    wm = None if dm else _NL_REM_WORD_DUR_RE.search(text)
+    if wm:
+        unit = _nl_remind_unit(wm.group('hunit') or wm.group('qunit'))
+        if wm.group('half'):
+            qty = {'h': '30m', 'd': '12h', 'm': '30s'}.get(unit)
+            spec = qty
+        else:
+            q = wm.group('qword').lower()
+            n = 2 if 'couple' in q else (3 if 'few' in q else 1)
+            spec = f'{n}{unit}'
+        if spec:
+            rest = text[:wm.start()] + ' ' + text[wm.end():]
+            return spec, _nl_remind_clean_message(rest), False
     cm = _NL_REM_CLOCK_RE.search(text)
     # A clock needs am/pm, a colon, or a day word / "at" right before it, so
     # "remind me to buy 2 apples" is not read as a time.
@@ -10724,6 +10854,8 @@ def _nl_remind_parse(text, bot_nick):
     m = _NL_REM_DEL_RE.match(t)
     if m:
         return ('del', m.group('id'))
+    if _NL_REM_DEL_NOID_RE.match(t):
+        return ('del_noid',)
     m = _NL_REM_SET_RE.match(t)
     if not m:
         return None
@@ -10813,12 +10945,28 @@ def _nl_remind_try(bot, trigger, line):
         if kind == 'del':
             remind(bot, _RemindArgsTrigger(trigger, f'del {parsed[1]}'))
             return True
+        if kind == 'del_noid':
+            rows = _db_list_user_reminders(bot, trigger.nick)
+            if len(rows) == 1:
+                remind(bot, _RemindArgsTrigger(trigger, f"del {rows[0]['id']}"))
+                return True
+            if not rows:
+                bot.reply(f'You have no active reminders.')
+                return True
+            ids = ", ".join(f"#{r['id']}" for r in rows[:REMINDER_LIST_MAX])
+            bot.reply(f'Which one? You have {ids}. Say "glitchy cancel timer <id>" or $remind del <id>.')
+            return True
         if kind == 'set':
             _spec, message = parsed[1], parsed[2]
             target = parsed[3] if len(parsed) > 3 else None
             if not message:
-                bot.reply(f'{trigger.nick}: What should I remind you about? e.g. "remind me to do the daily at 4pm"')
-                return True
+                # "set a timer for 5m" / "set an alarm for 4pm": no text needed.
+                noun = re.search(r'\b(timer|alarm)s?\b', _nl_remind_strip_address(line, bot_nick), re.IGNORECASE)
+                if noun:
+                    message = noun.group(1).capitalize()
+                else:
+                    bot.reply(f'What should I remind you about? e.g. "remind me to do the daily at 4pm"')
+                    return True
             remind(bot, _RemindArgsTrigger(trigger, f'{_spec} {message}', owner=target))
             return True
         # 'ask': no time found
@@ -10830,7 +10978,7 @@ def _nl_remind_try(bot, trigger, line):
                     if now - v[1] > _NL_REMIND_PENDING_TTL:
                         store.pop(k, None)
             store[key] = (message, now, target)
-        bot.reply(f'{trigger.nick}: When? e.g. "at 4pm", "in 2h" or "tomorrow 9am"')
+        bot.reply(f'When? e.g. "at 4pm", "in 2h" or "tomorrow 9am"')
         return True
     except Exception:
         try:
@@ -10981,7 +11129,11 @@ def _finish_set_reminder(bot, trigger, message, remind_at, user_zone=None):
         return
 
     owner = getattr(trigger, 'reminder_owner', None) or trigger.nick
-    rem_id = _db_add_reminder(bot, owner, channel, message, remind_at)
+    if str(owner).lower() == str(trigger.nick).lower():
+        owner_display = str(trigger.nick)
+    else:
+        owner_display = _reminder_display_nick(bot, owner, channel)
+    rem_id = _db_add_reminder(bot, owner, channel, message, remind_at, nick_display=owner_display)
     if rem_id:
         seconds = remind_at - time.time()
         dt_utc_obj = datetime.datetime.fromtimestamp(remind_at, datetime.timezone.utc)

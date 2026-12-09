@@ -1752,7 +1752,7 @@ def test_nl_remind_no_time_asks_and_followup_completes(ai, tmp_path):
     bot = _nlr_bot(ai, tmp_path)
     line = 'glitchy remind me to do the daily'
     assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
-    assert bot.replies == ['End3r: When? e.g. "at 4pm", "in 2h" or "tomorrow 9am"']
+    assert bot.replies == ['When? e.g. "at 4pm", "in 2h" or "tomorrow 9am"']
     assert ai._db_list_user_reminders(bot, 'End3r') == []
     bot.replies.clear()
     line = 'glitchy at 4pm'
@@ -1852,3 +1852,106 @@ def test_reminders_worker_delivers_after_simulated_rehash(ai, tmp_path):
     new.join(timeout=6)
     assert sent and sent[0][0] == '#Cyberspace' and 'Reminder: Test' in sent[0][1]
     assert ai._db_list_user_reminders(bot, 'End3r') == []
+
+
+def test_nl_remind_timer_alarm_synonyms(ai):
+    P = lambda x: ai._nl_remind_parse(x, 'glitchy')
+    for x in ('glitchy list my timers', 'glitchy what are my timers?', 'glitchy any alarms?',
+              'glitchy check my reminders', 'glitchy do I have any reminders'):
+        assert P(x) == ('list',), x
+    assert P('glitchy cancel timer 114') == ('del', '114')
+    assert P('glitchy delete alarm #5') == ('del', '5')
+    assert P('glitchy clear reminder 3') == ('del', '3')
+    assert P('glitchy cancel my timers') == ('del_noid',)
+    assert P('glitchy set a timer for 5m') == ('set', '5m', '', None)
+    assert P('glitchy timer 5m pizza') == ('set', '5m', 'pizza', None)
+    assert P('glitchy set an alarm for 4pm') == ('set', '4pm', '', None)
+    assert P('glitchy alarm: tomorrow 9am wake up') == ('set', 'tomorrow 9am', 'wake up', None)
+    assert P('glitchy what time is it') is None
+
+
+def test_nl_timer_without_message_defaults_to_timer(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    line = 'glitchy set a timer for 5m'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    rows = ai._db_list_user_reminders(bot, 'End3r')
+    assert len(rows) == 1 and rows[0]['message'] == 'Timer'
+    assert 'set in #Cyberspace!' in bot.replies[0]
+
+
+def test_nl_cancel_timers_without_id(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    ai._db_add_reminder(bot, 'End3r', '#Cyberspace', 'a', time.time() + 600)
+    ai._db_add_reminder(bot, 'End3r', '#Cyberspace', 'b', time.time() + 900)
+    line = 'glitchy cancel my timers'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert 'Which one?' in bot.replies[-1]
+    assert len(ai._db_list_user_reminders(bot, 'End3r')) == 2
+    ai._db_delete_reminder(bot, ai._db_list_user_reminders(bot, 'End3r')[0]['id'], 'End3r')
+    bot.replies.clear()
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert 'Cancelled reminder #' in bot.replies[-1]
+    assert ai._db_list_user_reminders(bot, 'End3r') == []
+
+
+def test_reminder_delivery_nick_casing(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    bot.channels = {'#computertech': SimpleNamespace(users={'End3r': 1})}
+    # channel user list wins
+    assert ai._reminder_display_nick(bot, 'end3r', '#computertech', None) == 'End3r'
+    # else stored typed nick
+    assert ai._reminder_display_nick(bot, 'end3r', '#gone', 'End3r') == 'End3r'
+    assert ai._reminder_display_nick(bot, 'end3r', '#gone', None) == 'end3r'
+    rid = ai._db_add_reminder(bot, 'End3r', '#computertech', 'smack Peorth', time.time() - 1, nick_display='End3r')
+    due = ai._db_get_due_reminders(bot)
+    assert due and due[0]['id'] == rid and due[0]['nick'] == 'end3r'
+    assert due[0]['nick_display'] == 'End3r'
+
+
+def test_fake_reminder_confirmation_replaced(ai):
+    f = ai._strip_fake_reminder_confirmation
+    repl = "I didn't set a reminder for that."
+    assert f('timers: #114 smack Peorth (59s left)', 'glitchy list my timers').startswith(repl)
+    assert f('still got #114: smack Peorth pending', 'glitchy what are my timers?').startswith(repl)
+    assert f('\u23f0 Reminder #113 set! I\'ll remind you in 1m', 'glitchy set a reminder in 1 minute. Test').startswith(repl)
+    assert f('lol ok', 'glitchy remind me') == 'lol ok'
+    # unrelated request: leave alone
+    assert f('\u23f0 Reminder #1 set', 'glitchy tell a joke') == '\u23f0 Reminder #1 set'
+
+
+def test_reminder_ai_context_lists_real_pending(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    ai._db_add_reminder(bot, 'End3r', '#computertech', 'smack Peorth', time.time() + 60)
+    note = ai._reminder_ai_context_note(bot, _NLRemindLine('glitchy list my timers'))
+    assert '#computertech' in note and 'smack Peorth' in note
+    assert 'cannot create, cancel' in note
+
+
+def test_nl_remind_word_quantity_durations(ai):
+    P = lambda x: ai._nl_remind_parse(x, 'glitchy')
+    assert P('glitchy remind me in a minute to annoy the shit out of Peorth') == (
+        'set', '1m', 'annoy the shit out of Peorth', None)
+    assert P('glitchy remind me in an hour to x')[1] == '1h'
+    assert P('glitchy remind me in a sec to x')[1] == '1s'
+    assert P('glitchy remind me in a day to x')[1] == '1d'
+    assert P('glitchy remind me in a min to x')[1] == '1m'
+    assert P('glitchy remind me in a couple minutes to x')[1] == '2m'
+    assert P('glitchy remind me in a couple of hours to x')[1] == '2h'
+    assert P('glitchy remind me in a few minutes to x')[1] == '3m'
+    assert P('glitchy remind me in half an hour to x')[1] == '30m'
+    assert P('glitchy remind me to buy 2 apples')[0] == 'ask'
+
+
+def test_nl_remind_replies_have_no_manual_nick_prefix(ai, tmp_path):
+    bot = _nlr_bot(ai, tmp_path)
+    line = 'glitchy remind me to annoy the shit out of Peorth'
+    assert ai._nl_remind_try(bot, _NLRemindLine(line), line) is True
+    assert bot.replies[-1].startswith('When?')
+    ai._db_add_reminder(bot, 'End3r', '#Cyberspace', 'a', time.time() + 600)
+    ai._db_add_reminder(bot, 'End3r', '#Cyberspace', 'b', time.time() + 900)
+    line = 'glitchy cancel my timers'
+    ai._nl_remind_try(bot, _NLRemindLine(line), line)
+    assert bot.replies[-1].startswith('Which one?')
+    for r in bot.replies:
+        assert not r.startswith('End3r: End3r:')
+        assert not r.startswith('End3r:')
