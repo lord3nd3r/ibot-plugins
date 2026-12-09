@@ -823,12 +823,85 @@ def _fold_phrase(text) -> str:
     return " ".join(t.split())
 
 
+
+_SLOT_KIND = r'abilit(?:y|ies)|powers?|moves?|skills?|slots?|attacks?'
+_SLOT_KIND_SING = r'ability|power|move|skill|slot|attack'
+_SLOT_PREP = r'on|at|against|into|toward|towards|vs|versus|@'
+# [\#] not bare # — a raw # would start a comment in some regex modes.
+_SLOT_REF_RE = re.compile(
+    r'(?i)(?:'
+    r'\b(?:'
+    r'number\s+(?:(?P<n1>one|1)|(?P<n2>two|2))\b'
+    r'|(?:' + _SLOT_KIND_SING + r')\s+(?:[#]\s*)?(?:(?P<k1>1|one)|(?P<k2>2|two))\b'
+    r'|(?:(?P<o1>first|1st|[#]\s*1)|(?P<o2>second|2nd|[#]\s*2))\s+(?:' + _SLOT_KIND + r')\b'
+    r'|(?:my|the)\s+(?:'
+        r'(?:(?P<m1>first|1st|[#]\s*1)|(?P<m2>second|2nd|[#]\s*2))'
+        r'(?:\s+(?:' + _SLOT_KIND + r'))?'
+        r'(?=(?:\s+(?:' + _SLOT_PREP + r')\b)|[.,!?:;]|$)'
+        r'|(?:(?P<p1>one|1)|(?P<p2>two|2))\s+(?:' + _SLOT_KIND_SING + r')\b'
+    r')'
+    r')'
+    r'|(?:^|(?<![\w#]))[#]\s*(?:(?P<h1>1)|(?P<h2>2))\b'
+    r'(?=(?:\s+(?:' + _SLOT_PREP + r')\b)|[.,!?:;]|$)'
+    r')'
+)
+_SLOT_GROUP_1 = ('n1', 'k1', 'o1', 'm1', 'p1', 'h1')
+_SLOT_GROUP_2 = ('n2', 'k2', 'o2', 'm2', 'p2', 'h2')
+
+
+def referenced_power_slot(text, bot_nick=None, speaker=None):
+    """Return 1 or 2 if the claim names a slot by ordinal or number, else None.
+
+    Handles first/1st/1/one/#1 and second/2nd/2/two/#2 with ability, power,
+    move, skill, slot, or attack — e.g. 'my first ability', 'use my 2nd',
+    'slot 1', 'power 2', 'number one'. Bare 'my second wind' is not a slot.
+    """
+    body = _strip_address_prefix(text, bot_nick, speaker=speaker)
+    if not body:
+        return None
+    m = _SLOT_REF_RE.search(body)
+    if not m:
+        return None
+    if any(m.group(g) for g in _SLOT_GROUP_1):
+        return 1
+    if any(m.group(g) for g in _SLOT_GROUP_2):
+        return 2
+    return None
+
+
+def empty_slot_reply(bot, trigger, text, speaker, bot_nick=None):
+    """Short reply when a cast names an empty slot; otherwise None."""
+    channel = getattr(trigger, 'sender', None) if trigger is not None else None
+    if not channel_enabled(bot, channel):
+        return None
+    if not looks_like_cast(text, bot_nick, speaker=speaker):
+        return None
+    slot = referenced_power_slot(text, bot_nick, speaker)
+    if slot is None:
+        return None
+    speaker_acct = _speaker_account(trigger) if trigger is not None else None
+    powers = get_powers(bot, speaker, account=speaker_acct) if speaker else []
+    if powers and 1 <= slot <= len(powers) and str(powers[slot - 1]).strip():
+        return None
+    who = normalize_nick(speaker) if speaker else ''
+    if who:
+        return f"{who}, slot {slot} is empty."
+    return f"Slot {slot} is empty."
+
+
 def match_saved_power(text, powers, bot_nick=None, speaker=None):
     """Return the saved power (original wording) mentioned in text, or None.
 
     Multi-word names like 'anal sex' match as a phrase in
     'I attack you with anal sex'. Longer names win over shorter ones.
+    A slot ordinal or number ('my first ability', 'use my 2nd', 'slot 1')
+    resolves to that slot when it is filled.
     """
+    slot = referenced_power_slot(text, bot_nick, speaker)
+    if slot is not None:
+        if powers and 1 <= slot <= len(powers) and str(powers[slot - 1]).strip():
+            return powers[slot - 1]
+        return None
     body = _fold_phrase(_strip_address_prefix(text, bot_nick, speaker=speaker))
     if not body or not powers:
         return None
@@ -1104,12 +1177,20 @@ def prompt_note(bot, trigger, text, speaker, bot_nick=None, extra_nicks=None, un
     who = normalize_nick(speaker) or speaker or 'the speaker'
     speaker_acct = _speaker_account(trigger) if trigger is not None else None
     caster_powers = get_powers(bot, speaker, account=speaker_acct) if speaker else []
+    slot = referenced_power_slot(text, bot_nick, speaker)
     matched = match_saved_power(text, caster_powers, bot_nick, speaker)
     if matched:
         rule += (
             f" VALID CANON CAST: {who} is using their saved power '{matched}'. "
             "This matches the roster below. Narrate a vivid result. "
             "Never say it is not their power, never reply 'not your power', and never refuse this cast."
+        )
+    elif slot is not None:
+        rule += (
+            f" SLOT EMPTY: {who} asked for slot {slot}, which is empty. "
+            "Do not narrate a successful cast. Reply briefly that slot "
+            f"{slot} is empty. Do not say the power is not on their list "
+            "and do not tell them to pick from their other powers."
         )
     else:
         listed = "; ".join(caster_powers) if caster_powers else "(none)"

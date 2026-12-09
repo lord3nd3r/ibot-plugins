@@ -4648,6 +4648,16 @@ def _load_power_module():
     return mod
 
 
+def _powers_empty_slot_reply(bot, trigger, text, speaker, bot_nick):
+    try:
+        mod = _load_power_module()
+        if not mod:
+            return None
+        return mod.empty_slot_reply(bot, trigger, text, speaker, bot_nick)
+    except Exception:
+        return None
+
+
 def _powers_prompt_note(bot, trigger, text, speaker, bot_nick, extra_nicks=None, unhinged=False):
     try:
         mod = _load_power_module()
@@ -9049,6 +9059,15 @@ def handle(bot, trigger, _intent_decided=False):
 
     # Canon powers for the speaker and nicks named/targeted in this message only.
     if not review_mode:
+        try:
+            _pwr_empty = _powers_empty_slot_reply(
+                bot, trigger, user_message, trigger.nick, bot_nick,
+            )
+            if _pwr_empty:
+                bot.say(_pwr_empty, trigger.sender)
+                return
+        except Exception:
+            pass
         try:
             _pwr_unhinged = bool(not is_pm and _db_get_channel_unhinged(bot, trigger.sender))
             _pwr_note = _powers_prompt_note(

@@ -273,6 +273,139 @@ class PowerLibTests(unittest.TestCase):
         self.assertIn('does not match either of their saved powers (fire; anal sex)', miss)
         self.assertNotIn('VALID CANON CAST:', miss)
 
+
+    def test_match_saved_power_resolves_slot_ordinals(self):
+        """2026-12-06 17:51 Central #Cyberspace: 'use my first ability' was refused
+        even though slot 1 was filled; 'use my 2nd ability' happened to work."""
+        end3r = ['anal sex', 'A Sheep']
+        golden = ['Anal sex', 'dirty rats fart']
+        self.assertEqual(
+            pw.match_saved_power(
+                'glitchy use my first ability on Pomni', end3r, 'glitchy', 'End3r',
+            ),
+            'anal sex',
+        )
+        self.assertEqual(
+            pw.match_saved_power(
+                'glitchy use my 2nd ability on Pomni', golden, 'glitchy', 'Golden1',
+            ),
+            'dirty rats fart',
+        )
+        for text in (
+            'glitchy use my 1st ability on Pomni',
+            'glitchy use my 1st on Pomni',
+            'glitchy use my first on Pomni',
+            'glitchy use slot 1 on Pomni',
+            'glitchy use power 1 on Pomni',
+            'glitchy use ability 1 on Pomni',
+            'glitchy use my #1 on Pomni',
+            'glitchy use #1 on Pomni',
+            'glitchy use number one on Pomni',
+            'glitchy use number 1 on Pomni',
+            'glitchy use my one ability on Pomni',
+            'glitchy use 1st skill on Pomni',
+            'glitchy use the first move on Pomni',
+            'glitchy use attack 1 on Pomni',
+        ):
+            self.assertEqual(
+                pw.match_saved_power(text, end3r, 'glitchy', 'End3r'),
+                'anal sex',
+                text,
+            )
+        for text in (
+            'glitchy use my second ability on Pomni',
+            'glitchy use my 2nd on Pomni',
+            'glitchy use slot 2 on Pomni',
+            'glitchy use power 2 on Pomni',
+            'glitchy use my #2 on Pomni',
+            'glitchy use #2 on Pomni',
+            'glitchy use number two on Pomni',
+            'glitchy use number 2 on Pomni',
+            'glitchy use my two skill on Pomni',
+            'glitchy use 2nd move on Pomni',
+            'glitchy use the second attack on Pomni',
+            'glitchy use ability two on Pomni',
+        ):
+            self.assertEqual(
+                pw.match_saved_power(text, end3r, 'glitchy', 'End3r'),
+                'A Sheep',
+                text,
+            )
+        self.assertEqual(
+            pw.match_saved_power(
+                'glitchy I attack Pomni with anal sex', end3r, 'glitchy', 'End3r',
+            ),
+            'anal sex',
+        )
+        # "my second wind" is a name, not a slot-2 reference.
+        self.assertIsNone(
+            pw.match_saved_power(
+                'glitchy use my second wind on Pomni', end3r, 'glitchy', 'End3r',
+            ),
+        )
+        self.assertEqual(
+            pw.match_saved_power(
+                'glitchy use my second wind on Pomni',
+                ['second wind', 'A Sheep'],
+                'glitchy',
+                'End3r',
+            ),
+            'second wind',
+        )
+        self.assertIsNone(
+            pw.match_saved_power('glitchy I have 2 powers', end3r, 'glitchy', 'End3r'),
+        )
+        self.assertEqual(
+            pw.referenced_power_slot(
+                'glitchy use my 2nd ability on Pomni', 'glitchy', 'End3r',
+            ),
+            2,
+        )
+        self.assertIsNone(
+            pw.match_saved_power(
+                'glitchy use my 2nd ability on Pomni', ['anal sex'], 'glitchy', 'End3r',
+            ),
+        )
+
+        pw.set_channel_enabled(self.bot, '#cy', True)
+        pw.add_power(self.bot, 'End3r', 'anal sex')
+        pw.add_power(self.bot, 'End3r', 'A Sheep')
+        note = pw.prompt_note(
+            self.bot, trig('End3r'),
+            'glitchy use my first ability on Pomni', 'End3r', 'glitchy',
+        )
+        self.assertIn("VALID CANON CAST: End3r is using their saved power 'anal sex'", note)
+        self.assertNotIn('NOT A MATCH:', note)
+        note2 = pw.prompt_note(
+            self.bot, trig('End3r'),
+            'glitchy use my 2nd ability on Pomni', 'End3r', 'glitchy',
+        )
+        self.assertIn("VALID CANON CAST: End3r is using their saved power 'A Sheep'", note2)
+        self.assertNotIn('NOT A MATCH:', note2)
+
+        # Drop slot 2 here; reloading would revive both powers from the temp json.
+        pw.remove_power(self.bot, 'End3r', '2')
+        self.assertEqual(
+            pw.empty_slot_reply(
+                self.bot, trig('End3r'),
+                'glitchy use my 2nd ability on Pomni', 'End3r', 'glitchy',
+            ),
+            'End3r, slot 2 is empty.',
+        )
+        self.assertIsNone(
+            pw.empty_slot_reply(
+                self.bot, trig('End3r'),
+                'glitchy use my first ability on Pomni', 'End3r', 'glitchy',
+            ),
+        )
+        empty_note = pw.prompt_note(
+            self.bot, trig('End3r'),
+            'glitchy use my 2nd ability on Pomni', 'End3r', 'glitchy',
+        )
+        self.assertIn('SLOT EMPTY', empty_note)
+        self.assertIn('slot 2', empty_note)
+        self.assertNotIn('NOT A MATCH:', empty_note)
+
     def test_credit_caster_in_third_party_action(self):
         """2026-12-03 21:12 Central #Canada: * glitchy rams anal sex into Phoenix..."""
         live = (
