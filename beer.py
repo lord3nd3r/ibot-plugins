@@ -307,6 +307,26 @@ PRICES = {
     'water': 0,  # Water is free!
     'pizza': 15,
     'appetizer': 8,
+    'burger': 10,
+    'taco': 7,
+    'fries': 4,
+    'wings': 8,
+    'hotdog': 5,
+    'nachos': 7,
+    'burrito': 8,
+    'sushi': 12,
+    'steak': 18,
+    'donut': 3,
+    'ramen': 9,
+    'bacon': 4,
+    'sandwich': 7,
+    'cookie': 3,
+    'icecream': 4,
+    'popcorn': 3,
+    'pretzel': 4,
+    'cake': 5,
+    'chips': 3,
+    'doritos': 3,
 }
 
 
@@ -370,7 +390,12 @@ LIGHT_ALCOHOL_TYPES = {
     'beer', 'magners', 'wine', 'cava', 'mead', 'sake'
 }
 SOBERING_COFFEE_TYPES = {'coffee', 'decaf'}
-SOBERING_FOOD_TYPES = {'pizza', 'appetizer'}
+SOBERING_FOOD_TYPES = {
+    'pizza', 'appetizer', 'burger', 'taco', 'fries', 'wings', 'hotdog',
+    'nachos', 'burrito', 'sushi', 'steak', 'donut', 'ramen', 'bacon',
+    'sandwich', 'cookie', 'icecream', 'popcorn', 'pretzel', 'cake',
+    'chips', 'doritos',
+}
 SOBERING_HYDRATION_TYPES = {'water', 'tea', 'mocktail'}
 
 DRUNK_TITLES = {
@@ -2175,6 +2200,266 @@ def mead(bot, trigger):
     _serve_item(bot, trigger, 'mead', MEADS, MEAD_MESSAGES)
 
 
+# ──────────────────────────────────────────────────────────────
+# Bar food & munchies ($burger, $taco, ...)
+# Each entry: key -> (commands, price label, lists, description, bot-help price column)
+# ──────────────────────────────────────────────────────────────
+BURGERS = [
+    "a juicy double cheeseburger 🍔🧀",
+    "a bacon burger with melty cheddar 🥓🍔",
+    "a classic smash burger with pickles 🍔🥒",
+    "a BBQ burger with crispy onion straws 🍖🍔",
+    "a mushroom Swiss burger 🍄🧀🍔",
+    "a jalapeño burger with pepper jack 🌶️🍔",
+    "a towering triple-decker burger 🍔🍔🍔",
+    "a veggie burger with avocado 🥑🍔",
+    "a blue cheese burger with caramelized onions 🧅🍔",
+    "a slider trio of mini burgers 🍔✨",
+]
+
+TACOS = [
+    "a carne asada taco with cilantro and onion 🌮🌿",
+    "an al pastor taco with pineapple 🍍🌮",
+    "a crispy fish taco with lime crema 🐟🌮🍋",
+    "a shredded chicken taco with salsa verde 🐔🌮",
+    "a birria taco with a cup of consommé 🌮🥣",
+    "a carnitas taco with pickled onions 🌮🧅",
+    "a veggie taco loaded with black beans 🫘🌮",
+    "a spicy chorizo taco 🌶️🌮",
+    "a breakfast taco with egg and bacon 🍳🥓🌮",
+    "a plate of street tacos with hot sauce 🌮🔥",
+]
+
+FRIES = [
+    "a basket of crispy golden fries 🍟",
+    "a plate of loaded cheese fries 🍟🧀",
+    "a basket of curly fries 🍟🌀",
+    "a cone of Belgian frites with mayo 🍟🇧🇪",
+    "a tray of chili cheese fries 🍟🌶️🧀",
+    "a basket of sweet potato fries 🍠🍟",
+    "a plate of garlic parmesan fries 🧄🧀🍟",
+    "a basket of waffle fries 🍟",
+]
+
+WINGS = [
+    "a platter of crispy Buffalo wings 🍗🔥",
+    "a dozen honey BBQ wings 🍯🍗",
+    "a plate of garlic parmesan wings 🧄🧀🍗",
+    "a basket of lemon pepper wings 🍋🍗",
+    "a platter of mango habanero wings 🥭🌶️🍗",
+    "a pile of boneless wings with ranch 🍗🥛",
+    "a dozen Nashville hot wings 🔥🍗",
+    "a plate of teriyaki wings with sesame 🍗🇯🇵",
+]
+
+HOTDOGS = [
+    "a classic hot dog with mustard and ketchup 🌭",
+    "a Chicago-style hot dog with everything 🌭🥒🍅",
+    "a chili cheese dog 🌭🌶️🧀",
+    "a bacon-wrapped hot dog 🥓🌭",
+    "a New York street cart hot dog 🌭🗽",
+    "a foot-long hot dog with relish 🌭",
+    "a corn dog on a stick 🌭🌽",
+    "a kimchi hot dog 🌭🇰🇷",
+]
+
+NACHOS = [
+    "a plate of loaded nachos with jalapeños 🧀🌶️",
+    "a pile of nachos with melted queso 🧀🔺",
+    "a platter of nachos supreme with beef and beans 🌮🧀",
+    "a tray of BBQ pulled pork nachos 🍖🧀",
+    "a plate of cheesy nachos with guacamole 🥑🧀",
+    "a mountain of nachos with sour cream and salsa 🧀🍅",
+]
+
+BURRITOS = [
+    "a giant carne asada burrito 🌯🥩",
+    "a bean and cheese burrito 🌯🧀🫘",
+    "a chicken burrito with rice and salsa 🌯🐔",
+    "a breakfast burrito with eggs and potatoes 🌯🍳🥔",
+    "a smothered burrito with green chile 🌯🌶️",
+    "a California burrito with fries inside 🌯🍟",
+    "a veggie burrito with guacamole 🌯🥑",
+    "a carnitas burrito wrapped in foil 🌯📦",
+]
+
+SUSHI = [
+    "a platter of California rolls 🍣",
+    "a plate of salmon nigiri 🍣🐟",
+    "a spicy tuna roll 🍣🌶️",
+    "a dragon roll with eel and avocado 🐉🍣",
+    "a rainbow roll 🌈🍣",
+    "a plate of veggie rolls with soy sauce 🥒🍣",
+    "a sushi boat for sharing 🚤🍣",
+    "a shrimp tempura roll 🍤🍣",
+]
+
+STEAKS = [
+    "a juicy ribeye steak cooked medium-rare 🥩🔥",
+    "a New York strip steak with garlic butter 🥩🧄🧈",
+    "a filet mignon with peppercorn sauce 🥩✨",
+    "a T-bone steak with grilled onions 🥩🧅",
+    "a sirloin steak with mashed potatoes 🥩🥔",
+    "a porterhouse steak for two 🥩🍽️",
+    "a tomahawk steak on a sizzling plate 🥩🪓🔥",
+    "a steak frites with herb butter 🥩🍟",
+]
+
+DONUTS = [
+    "a glazed donut 🍩",
+    "a chocolate frosted donut with sprinkles 🍩🍫🌈",
+    "a Boston cream donut 🍩🍮",
+    "a jelly-filled donut 🍩🍓",
+    "a maple bacon donut 🍁🥓🍩",
+    "a box of assorted donuts 🍩📦",
+    "a powdered sugar donut 🍩❄️",
+    "a cronut 🥐🍩",
+]
+
+RAMEN = [
+    "a steaming bowl of tonkotsu ramen 🍜🐖",
+    "a bowl of spicy miso ramen 🍜🌶️",
+    "a bowl of shoyu ramen with a soft egg 🍜🥚",
+    "a bowl of chicken ramen with bamboo shoots 🍜🐔",
+    "a bowl of veggie ramen 🍜🥦",
+    "a bowl of instant ramen upgraded with toppings 🍜✨",
+    "a bowl of birria ramen 🍜🌮",
+]
+
+BACON = [
+    "a plate of crispy bacon strips 🥓",
+    "a pile of thick-cut bacon 🥓🔥",
+    "a side of maple-glazed bacon 🍁🥓",
+    "a bacon flight with three flavors 🥓🥓🥓",
+    "a bacon weave 🥓🧶",
+    "a plate of candied bacon 🥓🍬",
+]
+
+SANDWICHES = [
+    "a classic BLT sandwich 🥓🥬🍅🥪",
+    "a toasted turkey club sandwich 🦃🥪",
+    "a grilled cheese sandwich with tomato soup 🧀🥪🍅",
+    "a Philly cheesesteak sandwich 🥩🧀🥪",
+    "a Reuben sandwich with sauerkraut 🥪",
+    "a meatball sub 🍝🥪",
+    "a Cuban sandwich pressed to perfection 🥪🇨🇺",
+    "a peanut butter and jelly sandwich 🥜🍓🥪",
+]
+
+COOKIES = [
+    "a warm chocolate chip cookie 🍪",
+    "a plate of oatmeal raisin cookies 🍪🌾",
+    "a giant gooey cookie with sea salt 🍪🧂",
+    "a double chocolate cookie 🍪🍫",
+    "a peanut butter cookie 🍪🥜",
+    "a stack of sugar cookies 🍪✨",
+    "a snickerdoodle cookie 🍪",
+]
+
+ICECREAMS = [
+    "a scoop of vanilla ice cream 🍦",
+    "a double scoop of chocolate ice cream 🍨🍫",
+    "a sundae with hot fudge and a cherry 🍨🍒",
+    "a bowl of mint chocolate chip ice cream 🍨🌿",
+    "a cookies and cream ice cream cone 🍦🍪",
+    "a banana split 🍌🍨",
+    "a strawberry milkshake 🍓🥤",
+    "a root beer float 🍺🍨",
+]
+
+POPCORNS = [
+    "a bucket of buttery popcorn 🍿🧈",
+    "a bag of kettle corn 🍿🍯",
+    "a bowl of caramel popcorn 🍿🍯",
+    "a tub of spicy jalapeño popcorn 🍿🌶️",
+    "a bowl of cheesy popcorn 🍿🧀",
+    "a bag of movie theater popcorn 🍿🎬",
+]
+
+PRETZELS = [
+    "a warm soft pretzel with cheese dip 🥨🧀",
+    "a giant salted Bavarian pretzel 🥨🇩🇪",
+    "a bowl of pretzel bites with mustard 🥨",
+    "a cinnamon sugar pretzel 🥨🍬",
+    "a basket of sourdough pretzels 🥨",
+]
+
+CAKES = [
+    "a slice of chocolate cake 🍰🍫",
+    "a slice of cheesecake with strawberries 🍰🍓",
+    "a slice of red velvet cake 🍰❤️",
+    "a slice of carrot cake with cream cheese frosting 🥕🍰",
+    "a slice of birthday cake with sprinkles 🎂🎉",
+    "a slice of German chocolate cake 🍰🇩🇪",
+    "a lava cake with a molten center 🍰🌋",
+]
+
+
+POTATOCHIPS = [
+    "a bag of classic salted potato chips 🥔🧂",
+    "a bag of BBQ potato chips 🥔🍖",
+    "a bag of sour cream & onion potato chips 🥔🧅",
+    "a bag of salt & vinegar potato chips 🥔🍶",
+    "a bag of jalapeño potato chips 🥔🌶️",
+    "a bag of kettle-cooked potato chips 🥔🔥",
+    "a bag of cheddar & sour cream potato chips 🥔🧀",
+    "a bag of dill pickle potato chips 🥔🥒",
+    "a bag of honey BBQ potato chips 🥔🍯",
+    "a bag of wavy potato chips 🥔〰️",
+    "a bag of salt & pepper crisps 🥔🇬🇧",
+    "a family-size bag of ridged potato chips 🥔📦",
+]
+
+DORITOS = [
+    "a bag of Nacho Cheese Doritos 🧀🔺",
+    "a bag of Cool Ranch Doritos 🤠🔺",
+    "a bag of Spicy Sweet Chili Doritos 🌶️🔺",
+    "a bag of Flamin' Hot Nacho Doritos 🔥🔺",
+    "a bag of Flamin' Hot Cool Ranch Doritos 🔥🤠🔺",
+    "a bag of Salsa Verde Doritos 🌿🔺",
+    "a bag of Spicy Nacho Doritos 🌶️🧀🔺",
+    "a party-size bag of Doritos 🔺📦",
+]
+
+
+# key: (command names incl. aliases, item list, emoji label for docs/help, help price column width)
+BAR_FOODS = {
+    'burger':   (('burger', 'burgers'), BURGERS, 'Burger 🍔'),
+    'taco':     (('taco', 'tacos'), TACOS, 'Tacos 🌮'),
+    'fries':    (('fries',), FRIES, 'Fries 🍟'),
+    'wings':    (('wings',), WINGS, 'Wings 🍗'),
+    'hotdog':   (('hotdog', 'hotdogs'), HOTDOGS, 'Hot dog 🌭'),
+    'nachos':   (('nachos',), NACHOS, 'Nachos 🧀'),
+    'burrito':  (('burrito', 'burritos'), BURRITOS, 'Burrito 🌯'),
+    'sushi':    (('sushi',), SUSHI, 'Sushi 🍣'),
+    'steak':    (('steak',), STEAKS, 'Steak 🥩'),
+    'donut':    (('donut', 'donuts'), DONUTS, 'Donut 🍩'),
+    'ramen':    (('ramen',), RAMEN, 'Ramen 🍜'),
+    'bacon':    (('bacon',), BACON, 'Bacon 🥓'),
+    'sandwich': (('sandwich', 'sandwiches'), SANDWICHES, 'Sandwich 🥪'),
+    'cookie':   (('cookie', 'cookies'), COOKIES, 'Cookie 🍪'),
+    'icecream': (('icecream',), ICECREAMS, 'Ice cream 🍨'),
+    'popcorn':  (('popcorn',), POPCORNS, 'Popcorn 🍿'),
+    'pretzel':  (('pretzel', 'pretzels'), PRETZELS, 'Pretzel 🥨'),
+    'cake':     (('cake',), CAKES, 'Cake 🍰'),
+    'chips':    (('chips', 'potatochips', 'crisps'), POTATOCHIPS, 'Potato chips 🥔'),
+    'doritos':  (('doritos', 'dorito'), DORITOS, 'Doritos 🔺'),
+}
+
+
+def _make_food_command(key, names, items, label):
+    def food_command(bot, trigger):
+        _serve_item(bot, trigger, key, items, FOOD_MESSAGES, placeholder_key='food')
+    food_command.__name__ = key
+    food_command.__doc__ = f"Give someone {label}! Same serving, coin and sobering logic as $pizza."
+    return module.commands(*names)(food_command)
+
+
+for _food_key, (_food_names, _food_items, _food_label) in BAR_FOODS.items():
+    globals()[_food_key] = _make_food_command(_food_key, _food_names, _food_items, _food_label)
+del _food_key, _food_names, _food_items, _food_label
+
+
 @module.commands('pizza')
 @module.example('$pizza', 'Give yourself a random pizza')
 @module.example('$pizza username', 'Give a user a random pizza')
@@ -2290,7 +2575,7 @@ def surprise(bot, trigger, target_override=None):
     
     # Combine all drink lists
     all_drinks = BEERS + SHOTS + MAGNERS + WHISKEYS + SCOTCHES + IRISH_WHISKEYS + VODKAS + RUMS + TEQUILAS + GINS + BRANDIES + MARGARITAS + SAKES + LIQUEURS + MEADS + MIXED_DRINKS + WINES + CAVAS + MOCKTAILS + COFFEES + DECAFS + TEAS + WATERS
-    all_foods = PIZZAS + APPETIZERS
+    all_foods = PIZZAS + APPETIZERS + [item for _n, items, _l in BAR_FOODS.values() for item in items]
     
     # Randomly decide if it's a drink or food
     if random.choice([True, False]):
@@ -2453,6 +2738,11 @@ _INLINE_DRINK_MAP = {
     'snack': ('appetizer', APPETIZERS, FOOD_MESSAGES, 'food'),
     'food': ('appetizer', APPETIZERS, FOOD_MESSAGES, 'food'),
 }
+_INLINE_DRINK_MAP.update({
+    name: (key, items, FOOD_MESSAGES, 'food')
+    for key, (names, items, _label) in BAR_FOODS.items()
+    for name in names
+})
 
 _INLINE_CMDS_SORTED = sorted(list(_INLINE_DRINK_MAP.keys()) + ['surprise', 'random'], key=len, reverse=True)
 _INLINE_BEER_PATTERN = (
@@ -2550,7 +2840,7 @@ def barhelp(bot, trigger):
         "BOT INTOXICATION:",
         "  • Buying drinks for the bot makes it progressively drunk in chat! 😵🍺",
         "  • Shots & spirits increase drunkenness faster (+2) than beer & wine (+1).",
-        "  • Food ($pizza, $appetizer) and coffee/water sober the bot back up! 🍕☕",
+        "  • Food ($pizza, $appetizer, $burger, $taco, ...) and coffee/water sober the bot back up! 🍕☕",
         "",
         "DRINKS:",
 
@@ -2585,6 +2875,8 @@ def barhelp(bot, trigger):
         "FOOD:",
         "  $pizza [user] ........... 15 coins",
         "  $appetizer [user] ....... 8 coins",
+        *[f"  ${'/'.join(names)} [user] ".ljust(30, '.') + f" {PRICES[key]} coins"
+          for key, (names, _items, _label) in BAR_FOODS.items()],
         "",
         "SPECIAL:",
         "  $surprise [user] ........ (Random Price)",

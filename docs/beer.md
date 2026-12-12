@@ -52,7 +52,29 @@ All prices are in **coins** (🪙). When specifying a target user or the bot (`[
 | `$water [nick]` | `$hydrate` | Free | Water (Responsible hydration!) 💧 |
 | `$pizza [nick]` | — | 15 🪙 | Pizza 🍕 |
 | `$appetizer [nick]` | `$snack`, `$food` | 8 🪙 | Appetizer 🍽️ |
+| `$burger [nick]` | `$burgers` | 10 🪙 | Burger 🍔 |
+| `$taco [nick]` | `$tacos` | 7 🪙 | Tacos 🌮 |
+| `$fries [nick]` | — | 4 🪙 | Fries 🍟 |
+| `$wings [nick]` | — | 8 🪙 | Wings 🍗 |
+| `$hotdog [nick]` | `$hotdogs` | 5 🪙 | Hot dog 🌭 |
+| `$nachos [nick]` | — | 7 🪙 | Nachos 🧀 |
+| `$burrito [nick]` | `$burritos` | 8 🪙 | Burrito 🌯 |
+| `$sushi [nick]` | — | 12 🪙 | Sushi 🍣 |
+| `$steak [nick]` | — | 18 🪙 | Steak 🥩 |
+| `$donut [nick]` | `$donuts` | 3 🪙 | Donut 🍩 |
+| `$ramen [nick]` | — | 9 🪙 | Ramen 🍜 |
+| `$bacon [nick]` | — | 4 🪙 | Bacon 🥓 |
+| `$sandwich [nick]` | `$sandwiches` | 7 🪙 | Sandwich 🥪 |
+| `$cookie [nick]` | `$cookies` | 3 🪙 | Cookie 🍪 |
+| `$icecream [nick]` | — | 4 🪙 | Ice cream 🍨 |
+| `$popcorn [nick]` | — | 3 🪙 | Popcorn 🍿 |
+| `$pretzel [nick]` | `$pretzels` | 4 🪙 | Pretzel 🥨 |
+| `$cake [nick]` | — | 5 🪙 | Cake 🍰 |
+| `$chips [nick]` | `$potatochips`, `$crisps` | 3 🪙 | Potato chips 🥔 |
+| `$doritos [nick]` | `$dorito` | 3 🪙 | Doritos, Doritos flavors only 🔺 |
 | `$surprise [nick]` | `$random` | Varies | Random menu item and price 🎉 |
+
+Bar food orders work the same way as `$pizza`: no nick serves you, `$burger <nick>` serves that nick, and ordering for the bot uses the food reception lines. Typing a food command mid-sentence (e.g. `who's up for $tacos`) also orders it. `$surprise` can pick any of the new foods too.
 
 ---
 
@@ -130,7 +152,7 @@ When users buy drinks or food for the bot (e.g. `$beer <botnick>`, `$shot <botni
   * Also completely clears active weed high from `weed.py`!
 * **Spiked coffee** (`$coffee irish`, `$coffee mine`):
   * These have whiskey in them, so they count as a spirit (+2), not a sober-up.
-* **Food** (`$pizza <botnick>`, `$appetizer <botnick>`):
+* **Food** (`$pizza <botnick>`, `$appetizer <botnick>`, and the other bar foods like `$burger <botnick>` or `$taco <botnick>`):
   * Greasy pizza & snacks soak up the booze! Lowers drunkenness by **1–2 levels**.
   * Satisfies munchies and eases active weed highs.
 * **Water & Tea** (`$water <botnick>`, `$tea <botnick>`):
