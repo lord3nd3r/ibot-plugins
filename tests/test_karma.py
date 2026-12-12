@@ -424,3 +424,66 @@ def test_private_and_self_karma_do_not_score(karma, db):
     karma.karma_increment_decrement(bot, _Trig('hero', 'hero++'))
     assert karma.get_karma(db, 'hero') == 0
     assert bot.said == []
+
+
+# --- inline karma vs. posted URLs ------------------------------------------
+
+IG_REEL = 'https://www.instagram.com/reel/DgxaQlgxzXu/?lqvp=MXhrc2x0amVwZTM0Ng=='
+
+
+@pytest.mark.parametrize('line', [
+    IG_REEL,
+    'www.example.com/a==',
+    'example.com/path==',
+    'instagram.com/reel/DgxaQlgxzXu/?lqvp=MXhrc2x0amVwZTM0Ng==',
+])
+def test_url_ending_in_padding_is_not_a_karma_query(karma, db, line):
+    bot = _Bot(db)
+    karma.karma_show_inline(bot, _Trig('TheGaffler', line))
+    assert bot.said == []
+
+
+@pytest.mark.parametrize('line,target', [
+    ('nick==', 'nick'),
+    ('nick ==', 'nick'),
+    ('nick == ', 'nick'),
+])
+def test_legit_inline_karma_query_still_answers(karma, db, line, target):
+    bot = _Bot(db)
+    karma.karma_show_inline(bot, _Trig('asker', line))
+    assert bot.said == [(f'📊 {target} == 0 karma globally', None)]
+
+
+@pytest.mark.parametrize('line', [
+    'https://x.com/a++',
+    'www.x.com/a++',
+    'x.com/a--',
+])
+def test_url_with_karma_operator_is_not_a_vote(karma, db, line):
+    bot = _Bot(db)
+    karma.setup(bot)
+    karma.karma_increment_decrement(bot, _Trig('giver', line))
+    assert bot.said == []
+
+
+@pytest.mark.parametrize('line,target', [
+    ('nick++', 'nick'),
+    ('(multi word)++', 'multi word'),
+    ('(glitchy)++', 'glitchy'),
+    ('glitchy++ reason', 'glitchy'),
+    ('glitchy-- bad take', 'glitchy'),
+])
+def test_legit_inline_karma_votes_still_count(karma, db, line, target):
+    bot = _Bot(db)
+    karma.setup(bot)
+    karma.karma_increment_decrement(bot, _Trig('giver', line))
+    expected = -1 if '--' in line else 1
+    assert karma.get_karma(db, target) == expected
+    assert bot.said and target in bot.said[0][0]
+
+
+def test_url_guard_detection(karma):
+    for t in [IG_REEL[:-2], 'www.example.com', 'example.com/path', 't.co/abc']:
+        assert karma._karma_target_is_url(t), t
+    for t in ['nick', 'bob[1]', 'mr.smith', 'example.com', 'multi word']:
+        assert not karma._karma_target_is_url(t), t

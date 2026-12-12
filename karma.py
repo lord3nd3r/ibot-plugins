@@ -51,6 +51,39 @@ KARMA_FLOOD_DEFAULTS = {
 KARMA_FLOOD_ANNOUNCE_CD = 30  # rate-limit flood announcements (seconds)
 
 
+# ── URL guard for inline karma ────────────────────────────────────────────
+# A posted link whose query string ends in base64 "==" padding (Instagram
+# reels etc.) must not be read as a "nick==" karma query, and links ending
+# in ++/-- must not count as karma votes. A target is URL-like if it contains
+# a scheme ("://"), starts with "www.", or looks like domain/path.
+_KARMA_URL_TARGET_RE = re.compile(
+    r'://'
+    r'|(?:^|[\s(\[<"\'])www\.'
+    r'|(?:^|[\s(\[<"\'/])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?[/?#]',
+    re.IGNORECASE,
+)
+
+
+def _karma_target_is_url(target: str) -> bool:
+    """True if *target* is or contains a URL / domain-with-path."""
+    return bool(_KARMA_URL_TARGET_RE.search(str(target or '')))
+
+
+# Inline ++/-- : "nick++", "(multi word)++", "nick++ reason".
+# The target is either a parenthesised phrase (spaces allowed) or a single
+# non-space token; an optional trailing reason follows the operator.
+_KARMA_PP_TARGET = (
+    r'(?:\((?P<paren>[^()\r\n]+?)\)'
+    r'|(?P<bare>[a-zA-Z0-9_\[\]\\^`{}|-]|[^\s+\-][^\s]*?[a-zA-Z0-9_\[\]\\^`{}|-]))'
+)
+KARMA_PP_RULE = r'^\s*' + _KARMA_PP_TARGET + r'(?P<sign>\+\+|--)(?:\s+\S.*?)?\s*$'
+_KARMA_PP_RE = re.compile(KARMA_PP_RULE)
+
+# Inline == query: "nick==" or "nick ==" (operator at end, nothing after).
+KARMA_EQ_RULE = r'^\s*(?P<target>\S+)\s*==\s*$'
+_KARMA_EQ_RE = re.compile(KARMA_EQ_RULE)
+
+
 def _normalize(word: str) -> str:
     """Lowercase + collapse leet substitutions for slur detection."""
     return word.lower().translate(_LEET_MAP)
@@ -646,7 +679,7 @@ def _cleanup_flood_events(bot):
 # ──────────────────────────────────────────────────────────────
 # ++ / -- handler
 # ──────────────────────────────────────────────────────────────
-@module.rule(r'^\s*(?:[a-zA-Z0-9_\[\]\\^`{\}\|-]|[^\s\+\-][^\s]*?[a-zA-Z0-9_\[\]\\^`{\}\|-])(?:\+\+|--)\s*$')
+@module.rule(KARMA_PP_RULE)
 def karma_increment_decrement(bot, trigger):
     """Give or take karma inline: type nick++ (+1) or nick-- (-1) as the whole message in a channel.
     Channel only (not in PM); you can't karma yourself; 10-minute cooldown per giver per channel."""
@@ -667,12 +700,15 @@ def karma_increment_decrement(bot, trigger):
 
     # Find all karma patterns in the message (capture nick + sign pair)
     # We'll strip surrounding punctuation from the captured nick below.
-    matches = re.findall(
-        r'^\s*([a-zA-Z0-9_\[\]\\^`{\}\|-]|[^\s\+\-][^\s]*?[a-zA-Z0-9_\[\]\\^`{\}\|-])(\+\+|--)\s*$',
-        trigger.group(0)
-    )
-    if not matches:
+    m = _KARMA_PP_RE.match(trigger.group(0))
+    if not m:
         return
+    target_raw = m.group('paren') if m.group('paren') is not None else m.group('bare')
+    target_raw = target_raw.strip()
+    # Links (e.g. ending in ++/--) are not karma targets.
+    if _karma_target_is_url(target_raw):
+        return
+    matches = [(target_raw, m.group('sign'))]
 
     giver_id = tools.Identifier(trigger.nick)
     chan_id = tools.Identifier(trigger.sender)
@@ -778,12 +814,19 @@ def karma_increment_decrement(bot, trigger):
 # ──────────────────────────────────────────────────────────────
 # Inline == (foo ==)
 # ──────────────────────────────────────────────────────────────
-@module.rule(r'^\S+\s*==\s*$')
+@module.rule(KARMA_EQ_RULE)
 def karma_show_inline(bot, trigger):
     """Check someone's global karma inline: type nick== as the whole message."""
     if trigger.nick and str(trigger.nick).lower() == str(bot.nick).lower():
         return
-    target = trigger.group(0).split('==', 1)[0].strip()
+    m = _KARMA_EQ_RE.match(trigger.group(0))
+    if not m:
+        return
+    target = m.group('target').strip()
+    # A URL (e.g. base64 "==" padding at the end of an Instagram link) is not
+    # a karma query; url_titles handles the link.
+    if _karma_target_is_url(target):
+        return
     if is_forbidden(target):
         return
     karma = get_karma(bot.db, target)
