@@ -1955,3 +1955,198 @@ def test_nl_remind_replies_have_no_manual_nick_prefix(ai, tmp_path):
     for r in bot.replies:
         assert not r.startswith('End3r: End3r:')
         assert not r.startswith('End3r:')
+
+
+# --- natural-language bar food ("glitchy give Golden1 a cheeseburger") -------
+
+def _nl_food_allowed(ai):
+    names = set(ai._NL_DEFAULT_ALLOW)
+    return {n: {'name': n, 'plugin': 'beer'} for n in names}
+
+
+def _nl_food_parse(ai):
+    allowed = _nl_food_allowed(ai)
+    users = {'golden1': 'Golden1', 'end3r': 'End3r', 'weasel': 'weasel', 'radqwerty': 'radqwerty'}
+    return lambda text: ai._nl_parse_action(text, {}, allowed, users, 'weasel', 'glitchy')
+
+
+def test_nl_all_new_bar_foods_are_allowed(ai):
+    for name in ('burger burgers taco tacos fries wings hotdog hotdogs nachos burrito burritos sushi steak '
+                 'donut donuts ramen bacon sandwich sandwiches cookie cookies icecream popcorn pretzel '
+                 'pretzels cake').split():
+        assert name in ai._NL_DEFAULT_ALLOW, name
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('get me a cheeseburger', ('burger', '')),
+    ('get me a burger', ('burger', '')),
+    ('get me some burgers', ('burger', '')),
+    ('i want a hamburger', ('burger', '')),
+    ('get me a cheese burger', ('burger', '')),
+    ('give Golden1 a cheeseburger', ('burger', 'Golden1')),
+    ('give Golden1 a burger', ('burger', 'Golden1')),
+    ('give Golden1 a burger/cheeseburger', ('burger', 'Golden1')),
+    ('buy Golden1 a cheeseburger', ('burger', 'Golden1')),
+    ('buy Golden1 some tacos', ('taco', 'Golden1')),
+    ('give End3r a taco', ('taco', 'End3r')),
+    ('get me some tacos', ('taco', '')),
+    ('get me some french fries', ('fries', '')),
+    ('give Golden1 fries', ('fries', 'Golden1')),
+    ('give Golden1 chicken wings', ('wings', 'Golden1')),
+    ('buy Golden1 some wings', ('wings', 'Golden1')),
+    ('give Golden1 a hot dog', ('hotdog', 'Golden1')),
+    ('get me some hot dogs', ('hotdog', '')),
+    ('give Golden1 a hotdog', ('hotdog', 'Golden1')),
+    ('give Golden1 a plate of nachos', ('nachos', 'Golden1')),
+    ('give Golden1 a burrito', ('burrito', 'Golden1')),
+    ('give Golden1 some burritos', ('burrito', 'Golden1')),
+    ('give Golden1 sushi', ('sushi', 'Golden1')),
+    ('give Golden1 a steak', ('steak', 'Golden1')),
+    ('get me a doughnut', ('donut', '')),
+    ('get me some doughnuts', ('donut', '')),
+    ('get me some donuts', ('donut', '')),
+    ('give Golden1 a bowl of ramen', ('ramen', 'Golden1')),
+    ('give Golden1 some bacon', ('bacon', 'Golden1')),
+    ('give Golden1 a sandwich', ('sandwich', 'Golden1')),
+    ('give Golden1 some sandwiches', ('sandwich', 'Golden1')),
+    ('get me a cookie', ('cookie', '')),
+    ('get me some cookies', ('cookie', '')),
+    ('give Golden1 ice cream', ('icecream', 'Golden1')),
+    ('get me a bowl of ice cream', ('icecream', '')),
+    ('give Golden1 popcorn', ('popcorn', 'Golden1')),
+    ('give Golden1 a pretzel', ('pretzel', 'Golden1')),
+    ('give Golden1 some pretzels', ('pretzel', 'Golden1')),
+    ('give Golden1 a piece of cake', ('cake', 'Golden1')),
+    ('give Golden1 a slice of cake', ('cake', 'Golden1')),
+    # Existing behaviour is unchanged.
+    ('get me a pizza', ('pizza', '')),
+    ('give Golden1 a beer', ('beer', 'Golden1')),
+    ('give radqwerty a slice of pizza', ('pizza', 'radqwerty')),
+])
+def test_nl_bar_food_requests(ai, text, expected):
+    got = _nl_food_parse(ai)(text)
+    assert got is not None, text
+    cmd, args = got
+    exp_cmd, exp_target = expected
+    # Plural aliases ("burgers", "sandwiches") are the same beer.py command.
+    alias_of = {'burgers': 'burger', 'tacos': 'taco', 'hotdogs': 'hotdog', 'burritos': 'burrito',
+                'donuts': 'donut', 'sandwiches': 'sandwich', 'cookies': 'cookie', 'pretzels': 'pretzel'}
+    assert alias_of.get(cmd, cmd) == exp_cmd, (text, got)
+    assert args == exp_target, (text, got)
+
+
+@pytest.mark.parametrize('text', [
+    'give radqwerty a slice of turkey',
+    'give radqwerty a slice of pie',
+    'do you like cheeseburgers',
+    'i had a burger yesterday',
+])
+def test_nl_bar_food_non_requests_stay_chat(ai, text):
+    assert _nl_food_parse(ai)(text) is None
+
+
+
+# --- potato chips / crisps / Doritos, and nicks that are menu words ---------
+
+def _nl_chips_parse(ai):
+    allowed = {n: {'name': n, 'plugin': 'beer'} for n in ai._NL_DEFAULT_ALLOW}
+    users = {'golden1': 'Golden1', 'weasel': 'weasel', 'chips': 'Chips',
+             'crisps': 'Crisps', 'cookie': 'Cookie'}
+    return lambda text: ai._nl_parse_action(text, {}, allowed, users, 'weasel', 'glitchy')
+
+
+def _nl_food_base(cmd):
+    return {'burgers': 'burger', 'tacos': 'taco', 'hotdogs': 'hotdog', 'burritos': 'burrito',
+            'donuts': 'donut', 'sandwiches': 'sandwich', 'cookies': 'cookie', 'pretzels': 'pretzel',
+            'potatochips': 'chips', 'crisps': 'chips', 'dorito': 'doritos'}.get(cmd, cmd)
+
+
+@pytest.mark.parametrize('text,cmd,target', [
+    ('give Golden1 some potato chips', 'chips', 'Golden1'),
+    ('get me a potato chip', 'chips', ''),
+    ('get me a bag of chips', 'chips', ''),
+    ('give Golden1 crisps', 'chips', 'Golden1'),
+    ('get me some doritos', 'doritos', ''),
+    ('give Golden1 a dorito', 'doritos', 'Golden1'),
+    ('give Golden1 potatochips', 'chips', 'Golden1'),
+    ('get me some nacho cheese doritos', 'doritos', ''),
+    ('give Golden1 cool ranch doritos', 'doritos', 'Golden1'),
+    ("give Golden1 flamin' hot doritos", 'doritos', 'Golden1'),
+    ('buy Golden1 a bag of doritos', 'doritos', 'Golden1'),
+    # Nicks that are also menu words stay recipients when another item follows.
+    ('give Chips a beer', 'beer', 'Chips'),
+    ('give Crisps a beer', 'beer', 'Crisps'),
+    ('give Cookie a taco', 'taco', 'Cookie'),
+    ('buy Crisps a burger', 'burger', 'Crisps'),
+])
+def test_nl_chips_and_nick_menu_words(ai, text, cmd, target):
+    got = _nl_chips_parse(ai)(text)
+    assert got is not None, text
+    assert _nl_food_base(got[0]) == cmd, (text, got)
+    assert got[1] == target, (text, got)
+
+
+def test_nl_bare_chips_is_not_an_item(ai):
+    parse = _nl_chips_parse(ai)
+    assert 'chips' in ai._NL_NOT_ITEMS
+    assert parse('give Golden1 some chips') is None
+    assert parse('give me chips') is None
+
+
+# --- second emote marker mid-line in a /me ("... shoulders ACTION retaliates") ---
+
+def _flatten_reply(text):
+    # ai-multi joins multi-line replies into one IRC line with spaces.
+    return ' '.join(line.strip() for line in text.splitlines() if line.strip())
+
+
+@pytest.mark.parametrize('raw,body', [
+    # 2026-12-12 01:19 UTC #computertech, two ACTION lines flattened to one.
+    (_flatten_reply("ACTION flails upside down then spins midair to land on Peorth's shoulders\n"
+                    "ACTION retaliates with a dramatic headflip on Peorth"),
+     "flails upside down then spins midair to land on Peorth's shoulders and retaliates with a dramatic headflip on Peorth"),
+    ("ACTION flails upside down then spins midair to land on Peorth's shoulders ACTION retaliates with a dramatic headflip on Peorth",
+     "flails upside down then spins midair to land on Peorth's shoulders and retaliates with a dramatic headflip on Peorth"),
+    ('ACTION waves \x01ACTION grins\x01', 'waves and grins'),
+    ('ACTION waves /me grins', 'waves and grins'),
+    ('/me waves /me smiles', 'waves and smiles'),
+    ('ACTION waves. ACTION grins.', 'waves. grins.'),
+    ('ACTION waves, ACTION grins', 'waves, grins'),
+    ('ACTION jumps /me lands ACTION bows', 'jumps and lands and bows'),
+    ('*action waves* *action grins*', 'waves and grins'),
+    ('ACTION waves [action] grins', 'waves and grins'),
+    ('ACTION waves action: grins', 'waves and grins'),
+    ('ACTION waves ACTION glitchy grins', 'waves and grins'),
+])
+def test_midline_action_marker_is_joined(ai, raw, body):
+    assert ai._coerce_action_reply(raw, 'glitchy', extra_nicks=['Peorth']) == (True, body)
+
+
+@pytest.mark.parametrize('raw,body', [
+    ('ACTION nods and takes action against the goblin', 'nods and takes action against the goblin'),
+    ('ACTION watches an action movie with Peorth', 'watches an action movie with Peorth'),
+    ('ACTION demands action from the council', 'demands action from the council'),
+    ('ACTION sparkles *jazz hands* at Peorth', 'sparkles *jazz hands* at Peorth'),
+])
+def test_lowercase_action_word_in_me_is_kept(ai, raw, body):
+    assert ai._coerce_action_reply(raw, 'glitchy', extra_nicks=['Peorth']) == (True, body)
+
+
+def test_midline_action_never_leaks_marker_or_ctcp(ai):
+    for raw in ('ACTION waves ACTION grins \x01ACTION bows\x01', 'ACTION waves /me grins'):
+        ok, body = ai._coerce_action_reply(raw, 'glitchy')
+        assert ok
+        assert 'ACTION' not in body and '\x01' not in body and '/me' not in body
+
+
+def test_send_midline_action_goes_out_as_one_clean_me(ai, stateful_ai_bot):
+    bot = stateful_ai_bot
+    said, acted = [], []
+    bot.say = lambda text, target: said.append((text, target))
+    bot.action = lambda text, target: acted.append((text, target))
+    ai.send(bot, '#computertech',
+            "ACTION flails upside down then spins midair to land on Peorth's shoulders "
+            "ACTION retaliates with a dramatic headflip on Peorth")
+    assert said == []
+    assert acted == [("flails upside down then spins midair to land on Peorth's shoulders "
+                      "and retaliates with a dramatic headflip on Peorth", '#computertech')]

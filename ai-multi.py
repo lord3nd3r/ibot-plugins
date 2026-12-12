@@ -1785,6 +1785,9 @@ def _coerce_action_reply(text, bot_nick=None, extra_nicks=None):
         tail = (m.groupdict().get('tail') or '').strip()
         if tail:
             body = f"{body} {tail}"
+        # Join a second emote marker before the inner pass, so "waves, ACTION
+        # grins" isn't mistaken for a "nick, ACTION ..." prefix.
+        body = _join_midline_actions(body, bot_nick, extra_nicks)
         # nested wrappers: "/me *waves*", "ACTION *action waves*"
         inner_ok, inner = _coerce_action_reply(body, bot_nick, extra_nicks) if body != t2 else (False, body)
         if inner_ok and inner:
@@ -1815,6 +1818,73 @@ _ACTION_NICK_WRAPPER_RE = re.compile(
 _LOGGED_CTCP_ACTION_RE = re.compile(r'^\x01ACTION\s+(.*?)\x01?\s*$', re.I | re.S)
 
 
+# A second emote marker in the middle of a /me body. The model sometimes writes
+# two emotes on two lines ("ACTION flails...\nACTION retaliates..."); replies are
+# flattened to one line with spaces, so the second marker leaked as literal
+# " ACTION " inside the /me (2026-12-12 01:19 UTC #computertech). Markers:
+# "\x01ACTION", all-caps "ACTION", "/me", "*action*", "[action]", "action:".
+# Lowercase "action" in normal English ("takes action", "action movie") is kept.
+_MID_ACTION_MARKER_RE = re.compile(
+    r'(?P<punct>[.!?,;:]?)\s*'
+    r'(?:'
+    r'\x01\s*(?:ACTION|/me)\b\s*\x01?'
+    r'|\bACTION\b\s*:?'
+    r'|(?<!\S)/me\b'
+    r'|\*\s*(?:actions?|emote)\s*\*'
+    r'|\*\s*(?:actions?|emote)\s*[:\-]?\s+(?=[^*]*\*)'
+    r'|[\[(<]\s*(?:actions?|emote)\s*[\])>]'
+    r'|\b(?:action|emote)\s*:'
+    r')'
+    r'\s*(?P<nick_action>(?:glitchy)\s+ACTION\b\s*)?',
+)
+
+
+def _join_midline_actions(body, bot_nick=None, extra_nicks=None):
+    """Replace emote markers in the middle of a /me body with a natural join."""
+    t = body or ''
+    nicks = [str(n) for n in (bot_nick, *(extra_nicks or ())) if n]
+    for _ in range(6):
+        m = None
+        for cand in _MID_ACTION_MARKER_RE.finditer(t):
+            if cand.start() == 0 or not t[:cand.start()].strip():
+                continue  # leading marker: handled by the prefix stripping
+            m = cand
+            break
+        if not m:
+            break
+        before = t[:m.start()].rstrip()
+        after = t[m.end():].lstrip()
+        star_wrapped = m.group(0).lstrip(' .,!?;:').startswith('*') and not m.group(0).rstrip().endswith('*')
+        if star_wrapped:
+            # "*action grins*": drop the closing star of the second emote.
+            close = after.find('*')
+            if close != -1 and '\n' not in after[:close]:
+                after = (after[:close] + after[close + 1:]).strip()
+        # "link ACTION gags": a lone leftover prefix before the marker is not
+        # an action of its own; drop it and keep the marker handling to the
+        # leading-wrapper stripping.
+        if before.lower().strip(':,') in ({'link'} | {str(n).lower() for n in (bot_nick, *(extra_nicks or ())) if n}):
+            t = (before + ' ACTION ' + after).strip()
+            t = _ACTION_NICK_WRAPPER_RE.sub('', t, count=1).strip()
+            continue
+        # Drop a bot/speaker nick the model put after the second marker.
+        for nick in nicks:
+            after = re.sub(r'^' + re.escape(nick) + r'\s+(?=\S)', '', after, count=1, flags=re.I)
+        after = after.lstrip('\x01').strip()
+        punct = m.group('punct') or ''
+        if not after:
+            t = before + punct
+            continue
+        if punct:
+            joiner = punct + ' '
+        elif before[-1:] in '.!?,;:':
+            joiner = ' '
+        else:
+            joiner = ' and '
+        t = before + joiner + after
+    return t.strip()
+
+
 def _sanitize_action_body(body, bot_nick=None, extra_nicks=None):
     """Strip leaked CTCP / ACTION wrappers from a /me body before sending.
 
@@ -1822,15 +1892,23 @@ def _sanitize_action_body(body, bot_nick=None, extra_nicks=None):
     produced 'ACTION link ACTION gags...' which IRC showed as
     '* glitchy link ACTION gags...'.
     """
-    t = (body or '').replace('\x01', '').strip()
+    # Keep mid-line \x01ACTION markers visible to _join_midline_actions.
+    t = (body or '').strip()
+    known = {'link'} | {str(n).lower() for n in (bot_nick, *(extra_nicks or ())) if n}
     for _ in range(8):
         nxt = _ACTION_WRAPPER_RE.sub('', t, count=1).strip()
-        nxt = _ACTION_NICK_WRAPPER_RE.sub('', nxt, count=1).strip()
+        # "link ACTION gags" / "<nick> ACTION gags": only a known nick (or the
+        # old 'link' artifact) is a wrapper. Any other first word is the verb
+        # of the emote itself ("waves /me grins" must keep "waves").
+        m = _ACTION_NICK_WRAPPER_RE.match(nxt)
+        if m and nxt.split()[0].lower().strip(':,') in known:
+            nxt = nxt[m.end():].strip()
         nxt = _strip_leading_action_nicks(nxt, bot_nick, *(extra_nicks or ()))
         if nxt == t:
             break
         t = nxt
-    return t
+    t = _join_midline_actions(t, bot_nick, extra_nicks)
+    return t.replace('\x01', '').strip()
 
 
 def _logged_action_body(text):
@@ -8469,6 +8547,10 @@ _NL_DEFAULT_ALLOW = frozenset((
     'beer b33r shot drink wine vodka whiskey whisky irish irishwhiskey scotch brandy cognac rum gin tequila sake '
     'mead cava prosecco margarita marg liqueur cordial magners coffee caffeine decaf decaffeinated tea cuppa water '
     'hydrate pizza appetizer snack food mocktail virgin surprise barcash barhelp toptip '
+    # beer.py bar food (burger, taco, ...) and their aliases
+    'burger burgers taco tacos fries wings hotdog hotdogs nachos burrito burritos sushi steak donut donuts '
+    'ramen bacon sandwich sandwiches cookie cookies icecream popcorn pretzel pretzels cake '
+    'chips potatochips crisps doritos dorito '
     # weed.py sessions / gifts
     'weed bong joint jay doobie spliff keef kief trip shrooms mushrooms acid lsd peyote mescaline toke edibles edible '
     'dab dabs blunt vape hash munchies w33d sober unhigh pass weedhelp '
@@ -8494,9 +8576,44 @@ _NL_SYNONYMS = {
     'mixed drink': ('drink', None), 'snacks': ('appetizer', None), 'champagne': ('cava', None),
     'tab': ('acid', None), 'cactus': ('peyote', None), 'glass of wine': ('wine', None), 'kitty': ('cat', None),
     'table flip': ('flip', None), 'the table': ('flip', None),
+    # beer.py bar food variants
+    'hamburger': ('burger', None), 'hamburgers': ('burger', None),
+    'cheeseburger': ('burger', None), 'cheeseburgers': ('burger', None),
+    'cheese burger': ('burger', None), 'cheese burgers': ('burger', None),
+    'cheese-burger': ('burger', None), 'cheese-burgers': ('burger', None),
+    'french fries': ('fries', None), 'french fry': ('fries', None), 'fry': ('fries', None),
+    'freedom fries': ('fries', None),
+    'wing': ('wings', None), 'chicken wings': ('wings', None), 'chicken wing': ('wings', None),
+    'buffalo wings': ('wings', None), 'buffalo wing': ('wings', None),
+    'hot dog': ('hotdog', None), 'hot dogs': ('hotdog', None), 'hot-dog': ('hotdog', None),
+    'hot-dogs': ('hotdog', None), 'corn dog': ('hotdog', None), 'corn dogs': ('hotdog', None),
+    'nacho': ('nachos', None),
+    'doughnut': ('donut', None), 'doughnuts': ('donut', None), 'donuts': ('donut', None),
+    'sushi roll': ('sushi', None), 'sushi rolls': ('sushi', None),
+    'ice cream': ('icecream', None), 'ice creams': ('icecream', None), 'icecreams': ('icecream', None),
+    'ice-cream': ('icecream', None), 'ice-creams': ('icecream', None),
+    'milkshake': ('icecream', None), 'milkshakes': ('icecream', None), 'sundae': ('icecream', None),
+    'sundaes': ('icecream', None),
+    'sub': ('sandwich', None), 'subs': ('sandwich', None),
+    # potato chips / crisps -> $chips; Doritos -> $doritos. Bare "chips" is deliberately NOT an
+    # item (see _NL_NOT_ITEMS) so a nick named Chips keeps working.
+    'potato chips': ('chips', None), 'potato chip': ('chips', None),
+    'potatochips': ('chips', None), 'potatochip': ('chips', None),
+    'bag of chips': ('chips', None), 'bags of chips': ('chips', None),
+    'bag of crisps': ('chips', None), 'tortilla chips': ('doritos', None),
+    'crisp': ('chips', None),
+    'bag of doritos': ('doritos', None),
+    'nacho cheese doritos': ('doritos', None),
+    'cool ranch doritos': ('doritos', None),
+    'sweet chili doritos': ('doritos', None),
+    'spicy sweet doritos': ('doritos', None),
+    'flamin hot doritos': ('doritos', None),
+    "flamin' hot doritos": ('doritos', None),
+    'salsa verde doritos': ('doritos', None),
+    'spicy nacho doritos': ('doritos', None),
 }
 _NL_VERB = (r"(?:get|grab|fetch|bring|give|gimme|hand|pass|pour|serve|make|fix|roll(?:\s+up)?|pack|light(?:\s+up)?|"
-            r"spark(?:\s+up)?|fire\s+up|load(?:\s+up)?|order|toss|throw|whip\s+up|crack\s+open|flip|show|"
+            r"spark(?:\s+up)?|fire\s+up|load(?:\s+up)?|order|buy|toss|throw|whip\s+up|crack\s+open|flip|show|"
             r"hook\s+\S+\s+up\s+with)")
 _NL_REQUEST_RE = re.compile(
     r"(?:^|[,;.!]\s*|\b(?:please|pls|plz|yo|hey|bro|dude|man|ok|okay|so|now|just|go|quick)\s+)"
@@ -8515,7 +8632,8 @@ _NL_HELP_FORM_RE = re.compile(
 _NL_SELF_WORDS = frozenset(('me', 'us', 'myself', 'ourselves', 'everyone', 'everybody', 'all', 'yourself', 'you'))
 _NL_EXTRA_COOLDOWN = 8.0
 # Command names that are also verbs/lookups: never matched as the requested item.
-_NL_NOT_ITEMS = frozenset(('pass', 'random', 'food', 'snack', 'virgin'))
+# 'chips' too: bare "chips" is often a nick ("give Chips a beer") or casino talk.
+_NL_NOT_ITEMS = frozenset(('pass', 'random', 'food', 'snack', 'virgin', 'chips'))
 # Lookups (they report on someone, they don't hand anything over): never run from
 # "give/hand/pour/serve/pass ..." phrasing ("give DmD karma" is not a karma lookup).
 _NL_LOOKUPS = frozenset(('karma', 'seen', 'coins', 'bal', 'inv', 'highscore', 'jail', 'stock', 'w', 'f', 'wiki',
@@ -8672,6 +8790,25 @@ def _nl_parse_action(text, catalog, allowed, users, asker, bot_nick):
             found = (_fi, _fsize, obj)
         elif rest and (_fph not in allowed):
             return None
+    # A channel nick that is also a menu word ("give Crisps a beer", "give
+    # Cookie a taco") is the recipient, not the item, when another menu item is
+    # named later in the same request.
+    _fi, _fsize, _fval = found
+    _fph = ' '.join(words[_fi:_fi + _fsize])
+    _nick_item_target = None
+    if _fsize == 1 and _fph in users and _fph not in _NL_SELF_WORDS:
+        _later = None
+        for size in (3, 2, 1):
+            for i in range(_fi + 1, len(words) - size + 1):
+                ph = ' '.join(words[i:i + size])
+                if ph in vocab and ph not in users:
+                    _later = (i, size, vocab[ph])
+                    break
+            if _later:
+                break
+        if _later:
+            _nick_item_target = users[_fph]
+            found = _later
     _, _, (cmd, style) = found
     if cmd in _NL_LOOKUPS and _NL_GIVE_VERB_RE.search(t):
         return None
@@ -8687,6 +8824,8 @@ def _nl_parse_action(text, catalog, allowed, users, asker, bot_nick):
             if idx <= 3 or prev in ('for', 'to'):
                 target = users[wl]
                 break
+    if not target and _nick_item_target:
+        target = _nick_item_target
     args = ' '.join(x for x in (style, target) if x)
     return cmd, args
 
@@ -9670,7 +9809,9 @@ def handle(bot, trigger, _intent_decided=False):
         {"role": "system", "content": (
             "To do an IRC /me emote, start the whole reply with the word ACTION and a space, "
             "e.g. 'ACTION hands bob a turkey slice'. Never write '*action ...*', '[action]', "
-            "'/me' or 'action:' as text, and never put a nick in front of an emote."
+            "'/me' or 'action:' as text, and never put a nick in front of an emote. "
+            "Use ACTION only once, at the very start: if you do two things, keep them in "
+            "one ACTION line joined with 'and' or a comma, never a second ACTION or /me."
         )},
         {"role": "system", "content": _FACT_GUARD},
         {"role": "system", "content": _BANTER_GUIDE},
@@ -10378,7 +10519,7 @@ def handle(bot, trigger, _intent_decided=False):
             _act_prompt = (
                 "The user just performed a /me IRC action directed at you. "
                 "Yes-and it: reply with one or two short third-person actions that react to THAT action. "
-                "Start the reply with ACTION and a space. Be theatrical and play along — escalate a goofy bit "
+                "Start the reply with ACTION and a space, and use ACTION only once (join a second action with 'and'). Be theatrical and play along — escalate a goofy bit "
                 "(gag, stagger, fan the air, dramatic death, retaliate in kind) rather than shrugging it off "
                 "or standing there deadpan. A pet is still something you lean into. A serious hit, slash, or beat "
                 "can be a flinch, then a funny recovery. "
