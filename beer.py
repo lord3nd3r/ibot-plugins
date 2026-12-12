@@ -327,6 +327,8 @@ PRICES = {
     'cake': 5,
     'chips': 3,
     'doritos': 3,
+    'everclear': 12,
+    'mountaindew': 4,
 }
 
 
@@ -385,7 +387,10 @@ HARD_ALCOHOL_TYPES = {
     'shot', 'whiskey', 'scotch', 'irish', 'vodka', 'rum',
     'tequila', 'gin', 'brandy', 'margarita', 'liqueur', 'mixed_drink',
     'irish_coffee',
+    'everclear',
 }
+# 190-proof grain alcohol hits harder than ordinary spirits: one more level.
+EXTRA_STRONG_ALCOHOL_TYPES = {'everclear'}
 LIGHT_ALCOHOL_TYPES = {
     'beer', 'magners', 'wine', 'cava', 'mead', 'sake'
 }
@@ -396,7 +401,7 @@ SOBERING_FOOD_TYPES = {
     'sandwich', 'cookie', 'icecream', 'popcorn', 'pretzel', 'cake',
     'chips', 'doritos',
 }
-SOBERING_HYDRATION_TYPES = {'water', 'tea', 'mocktail'}
+SOBERING_HYDRATION_TYPES = {'water', 'tea', 'mocktail', 'mountaindew'}
 
 DRUNK_TITLES = {
     1: 'tipsy',
@@ -690,6 +695,12 @@ def _sober_bot(bot, channel, giver, item_name, item_type):
     return 'none', {}
 
 
+def _mountaindew_is_alcoholic(item):
+    """Hard Mountain Dew and the Dewgarita contain alcohol."""
+    low = str(item or '').lower()
+    return 'hard mountain dew' in low or 'dewgarita' in low
+
+
 def _serve_item(bot, trigger, item_type, item_list, message_list, placeholder_key='drink', target_override=None, is_1337=False, effect_type=None):
     """Generic handler for serving any drink or food item.
     
@@ -746,9 +757,13 @@ def _serve_item(bot, trigger, item_type, item_list, message_list, placeholder_ke
 
             channel = trigger.sender
             status_tag = ""
+            if item_type == 'mountaindew' and _mountaindew_is_alcoholic(chosen_item):
+                effect = 'beer'  # Hard Mountain Dew / Dewgarita: counts as a light drink
             if channel and str(channel).startswith('#'):
                 if effect in HARD_ALCOHOL_TYPES:
                     mins, intensity, title = _apply_bot_alcohol(bot, channel, trigger.nick, chosen_item, is_hard_liquor=True)
+                    if effect in EXTRA_STRONG_ALCOHOL_TYPES:
+                        mins, intensity, title = _apply_bot_alcohol(bot, channel, trigger.nick, chosen_item, is_hard_liquor=False)
                     status_tag = f" ({bot.nick} is {title} in {channel} ~{_format_dur(mins)})"
                 elif effect in LIGHT_ALCOHOL_TYPES:
                     mins, intensity, title = _apply_bot_alcohol(bot, channel, trigger.nick, chosen_item, is_hard_liquor=False)
@@ -2460,6 +2475,206 @@ for _food_key, (_food_names, _food_items, _food_label) in BAR_FOODS.items():
 del _food_key, _food_names, _food_items, _food_label
 
 
+# Every Mountain Dew flavor/variety ever released (source: Wikipedia,
+# "List of Mountain Dew flavors and varieties"), deduplicated.
+MOUNTAIN_DEWS = [
+    'an ice-cold Mountain Dew 🥤🟢',
+    'an ice-cold Diet Mountain Dew 🥤🟢',
+    'an ice-cold Diet Caffeine-Free Mountain Dew 🥤🟢',
+    'an ice-cold Mountain Dew Code Red 🥤🟢',
+    'an ice-cold Mountain Dew LiveWire 🥤🟢',
+    'an ice-cold Mountain Dew Baja Blast 🥤🟢',
+    'an ice-cold Mountain Dew Voltage 🥤🟢',
+    'an ice-cold Mountain Dew Real Sugar 🥤🟢',
+    'an ice-cold Mountain Dew Goji Citrus Strawberry 🥤🟢',
+    'an ice-cold Mountain Dew Baja Cabo Citrus 🥤🟢',
+    'an ice-cold Mountain Dew Trolli Cherry-Lemon 🥤🟢',
+    'an ice-cold Mountain Dew Trolli Mango Pineapple Punch 🥤🟢',
+    'an ice-cold Dirty Mountain Dew 🥤🟢',
+    'an ice-cold Mountain Dew Berry Monsoon 🥤🟢',
+    'an ice-cold Mountain Dew Sweet Lightning 🥤🟢',
+    'an ice-cold Mountain Dew Maui Burst 🥤🟢',
+    'an ice-cold Mountain Dew Frost Bite 🥤🟢',
+    'an ice-cold Mountain Dew Dragon Fruit 🥤🟢',
+    'an ice-cold Mountain Dew Atomic Blue 🥤🟢',
+    'an ice-cold Mountain Dew Southern Shock 🥤🟢',
+    'an ice-cold Mountain Dew Vibe 🥤🟢',
+    'an ice-cold Mountain Dew Thrashed Apple 🥤🟢',
+    'an ice-cold Mountain Dew Uproar 🥤🟢',
+    'an ice-cold Mountain Dew Dark Berry Bash 🥤🟢',
+    'an ice-cold Mountain Dew Legend 🥤🟢',
+    'an ice-cold Mountain Dew Purple Thunder 🥤🟢',
+    'an ice-cold Mountain Dew Overdrive 🥤🟢',
+    'an ice-cold Mountain Dew Infinite Swirl 🥤🟢',
+    'an ice-cold Mountain Dew Pitch Black 🥤🟢',
+    'an ice-cold Mountain Dew Baja Midnight 🥤🟢',
+    'an ice-cold Mountain Dew Mango Rush 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Orange Citrus 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Fruit Punch 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Black Cherry 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Limeade 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Pineapple Orange Mango 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Blood Orange 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Hydrating Watermelon 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Blueberry Pomegranate 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Midnight Grape 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Raspberry Citrus 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Mango Lime 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Original 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Ultra 🥤🟢',
+    'an ice-cold Mountain Dew Kickstart Strawberry Start-Up 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Charged Cherry Burst 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Charged Berry Blast 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Charged Original Dew 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Charged Tropical Strike 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Charged Orange Storm 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Zero Charged Watermelon Shock 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Zero Charged Raspberry Lemonade 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Courageous Sherbet 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Championship Citrus Cherry 🥤🟢',
+    'an ice-cold Mountain Dew Energy Pomegranate Blue Burst 🥤🟢',
+    'an ice-cold Mountain Dew Energy Strawberry Melon Spark 🥤🟢',
+    'an ice-cold Mountain Dew Energy Berry Blitz 🥤🟢',
+    'an ice-cold Mountain Dew Energy Tropical Sunrise 🥤🟢',
+    'an ice-cold Mountain Dew Energy Peach Mango Dawn 🥤🟢',
+    'an ice-cold Mountain Dew Energy Orange Breeze 🥤🟢',
+    'an ice-cold Mountain Dew Energy Cherry Lime Lift 🥤🟢',
+    'an ice-cold Mountain Dew Energy Baja Blast 🥤🟢',
+    'an ice-cold Mountain Dew Energy Code Red 🥤🟢',
+    'an ice-cold Mountain Dew Energy Pitch Black 🥤🟢',
+    'an ice-cold Mountain Dew Energy Major Melon 🥤🟢',
+    'a frozen Mountain Dew Blue Shock Freeze 🧊🟢',
+    'a frozen Mountain Dew Electric Charge Freeze 🧊🟢',
+    'a frozen Mountain Dew Game Fuel Berry Lime Freeze 🧊🟢',
+    'an ice-cold Mountain Dew X-Treme 🥤🟢',
+    'an ice-cold Mountain Dew Energy Citrus Blast 🥤🟢',
+    'an ice-cold Adrenaline Mountain Dew 🥤🟢',
+    'an ice-cold Mountain Dew Energised 🥤🟢',
+    'an ice-cold Mountain Dew Passionfruit Frenzy 🥤🟢',
+    'an ice-cold Mountain Dew Supernova (Finland/Denmark) 🥤🟢',
+    'an ice-cold Mountain Dew Electric Citrus 🥤🟢',
+    'an ice-cold Mountain Dew Energy Game Fuel 🥤🟢',
+    'an ice-cold AMP Energy Powered by Mountain Dew 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel (India) 🥤🟢',
+    'an ice-cold Mountain Dew Blue Shock 🥤🟢',
+    'an ice-cold Mountain Dew Major Melon 🥤🟢',
+    'a frozen Mountain Dew Summer Freeze 🧊🟢',
+    'an ice-cold Mountain Dew Pink Drip 🥤🟢',
+    'an ice-cold Caffeine-Free Mountain Dew 🥤🟢',
+    'an ice-cold Sugar Free Mountain Dew 🥤🟢',
+    'an ice-cold Mountain Dew Throwback 🥤🟢',
+    'an ice-cold Mountain Dew Red 🥤🟢',
+    'an ice-cold Mountain Dew Sport 🥤🟢',
+    'an ice-cold Mountain Dew Pitch Black II 🥤🟢',
+    'a frozen Darth Dew 🧊🟢',
+    'an ice-cold Mountain Dew MDX 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Citrus Cherry 🥤🟢',
+    'an ice-cold Mountain Dew Revolution 🥤🟢',
+    'an ice-cold Mountain Dew Supernova 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Alliance Blue 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Horde Red 🥤🟢',
+    'an ice-cold Diet Mountain Dew Ultra Violet 🥤🟢',
+    'an ice-cold Mountain Dew White Out 🥤🟢',
+    'an ice-cold Mountain Dew Distortion 🥤🟢',
+    'an ice-cold Mountain Dew Typhoon 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Tropical 🥤🟢',
+    'an ice-cold Mountain Dew Dark Berry 🥤🟢',
+    'an ice-cold Mountain Dew Johnson City Gold 🥤🟢',
+    'an ice-cold Mountain Dew Cold Fusion 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Electrifying Berry 🥤🟢',
+    'an ice-cold Mountain Dew Sangrita Blast 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Lemonade 🥤🟢',
+    'an ice-cold Mountain Dew Dewitos 🥤🟢',
+    'an ice-cold Mountain Dew Dewshine 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Berry Lime 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Mango Heat 🥤🟢',
+    'an ice-cold Mountain Dew Spiked Lemonade 🥤🟢',
+    'an ice-cold Mountain Dew Spiked Raspberry Lemonade 🥤🟢',
+    'an ice-cold Mountain Dew DEW-S-A 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Arctic Burst 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Tropical Smash 🥤🟢',
+    'an ice-cold Mountain Dew Holiday Brew 🥤🟢',
+    'an ice-cold Mountain Dew Black Label 🥤🟢',
+    'an ice-cold Mountain Dew White Label 🥤🟢',
+    'an ice-cold Mountain Dew Green Label 🥤🟢',
+    'an ice-cold Mountain Dew ICE 🥤🟢',
+    'an ice-cold Mountain Dew ICE Cherry 🥤🟢',
+    'an ice-cold Mountain Dew Merry Mash-Up 🥤🟢',
+    'an ice-cold Mountain Dew Voo-Dew 🥤🟢',
+    'an ice-cold Mountain Dew Liberty Chill 🥤🟢',
+    'an ice-cold Mountain Dew Baja Punch 🥤🟢',
+    'an ice-cold Mountain Dew Baja Flash 🥤🟢',
+    'an ice-cold Mountain Dew Cake-Smash 🥤🟢',
+    "an ice-cold Mountain Dew Flamin' Hot 🥤🟢",
+    "an ice-cold Mountain Dew Gingerbread Snap'd 🥤🟢",
+    'an ice-cold Mountain Dew Baja Gold 🥤🟢',
+    'an ice-cold Mountain Dew Baja Mango Gem 🥤🟢',
+    'an ice-cold Mountain Dew Baja Deep Dive 🥤🟢',
+    'an ice-cold Mountain Dew Fruit Quake 🥤🟢',
+    'an ice-cold Mountain Dew Baja Caribbean Splash 🥤🟢',
+    'an ice-cold Mountain Dew Baja Passionfruit Punch 🥤🟢',
+    'an ice-cold Mountain Dew HoneyDEW 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Mystic Punch 🥤🟢',
+    'an ice-cold Mountain Dew Baja Laguna Lemonade 🥤🟢',
+    'an ice-cold Mountain Dew Baja Point Break Punch 🥤🟢',
+    'an ice-cold Mountain Dew Star Spangled Splash 🥤🟢',
+    'an ice-cold Mountain Dew Freedom Fusion 🥤🟢',
+    'an ice-cold Mountain Dew Game Fuel Citrus Blackberry 🥤🟢',
+    'an ice-cold Mountain Dew Spark 🥤🟢',
+    'a Dewgarita (Mountain Dew margarita) 🍹🟢',
+    'an ice-cold can of Hard Mountain Dew 🍺🟢',
+    'an ice-cold can of Hard Mountain Dew Black Cherry 🍺🟢',
+    'an ice-cold can of Hard Mountain Dew Watermelon 🍺🟢',
+    'an ice-cold can of Hard Mountain Dew Baja Blast 🍺🟢',
+    'an ice-cold can of Hard Mountain Dew LiveWire 🍺🟢',
+    'an ice-cold can of Hard Mountain Dew Baja Blast Pineapple 🍺🟢',
+    'an ice-cold can of Hard Mountain Dew Baja Blast Punch 🍺🟢',
+    'an ice-cold can of Hard Mountain Dew Baja Blast Mango 🍺🟢',
+]
+
+
+# 190-proof grain alcohol
+EVERCLEARS = [
+    "a shot of 190-proof Everclear 🥃🔥",
+    "a flaming Everclear shot 🔥🥃🔥",
+    "a glass of pure grain alcohol on the rocks 🧊🥃",
+    "a cup of Everclear jungle juice 🍹🧪",
+    "a pitcher of Everclear riot punch 🥊🍹",
+    "a chilled shot of Everclear with a pickle back 🥒🥃",
+    "an Everclear and lemonade that tastes like bad decisions 🍋🥃",
+    "a glow-in-the-dark Everclear shooter 🌟🥃",
+    "a 190-proof Everclear mixed with fruit punch 🍇🥃",
+    "a straight pour of 190-proof grain alcohol 🥃☢️",
+]
+
+EVERCLEAR_MESSAGES = [
+    "slides {drink} across the bar to {user} ✨",
+    "pours {drink} for {user} and backs away slowly 🚶🥃",
+    "serves {user} {drink} - handle with care! ⚠️🥃",
+    "hands {user} {drink} with a fire extinguisher on standby 🧯🔥",
+    "sets down {drink} in front of {user} 🥃",
+    "warns {user} this one is 190 proof and delivers {drink} ☢️🥃",
+    "conjures {drink} out of thin air for {user} ✨🎩",
+    "ceremoniously presents {user} with {drink} 🎊",
+]
+
+
+@module.commands('everclear')
+@module.example('$everclear', 'Give yourself some 190-proof Everclear')
+@module.example('$everclear username', 'Give a user some 190-proof Everclear')
+def everclear(bot, trigger):
+    """Give someone some 190-proof Everclear grain alcohol! 🥃🔥"""
+    _serve_item(bot, trigger, 'everclear', EVERCLEARS, EVERCLEAR_MESSAGES)
+
+
+@module.commands('md', 'mountaindew', 'mtndew', 'dew')
+@module.example('$md', 'Give yourself a random Mountain Dew flavor')
+@module.example('$mountaindew username', 'Give a user a random Mountain Dew flavor')
+def mountaindew(bot, trigger):
+    """Give someone a Mountain Dew, any flavor ever released! 🥤🟢"""
+    _serve_item(bot, trigger, 'mountaindew', MOUNTAIN_DEWS, COCKTAIL_MESSAGES)
+
+
 @module.commands('pizza')
 @module.example('$pizza', 'Give yourself a random pizza')
 @module.example('$pizza username', 'Give a user a random pizza')
@@ -2574,7 +2789,7 @@ def surprise(bot, trigger, target_override=None):
             target_user = raw_target.strip().split()[0]
     
     # Combine all drink lists
-    all_drinks = BEERS + SHOTS + MAGNERS + WHISKEYS + SCOTCHES + IRISH_WHISKEYS + VODKAS + RUMS + TEQUILAS + GINS + BRANDIES + MARGARITAS + SAKES + LIQUEURS + MEADS + MIXED_DRINKS + WINES + CAVAS + MOCKTAILS + COFFEES + DECAFS + TEAS + WATERS
+    all_drinks = MOUNTAIN_DEWS + EVERCLEARS + BEERS + SHOTS + MAGNERS + WHISKEYS + SCOTCHES + IRISH_WHISKEYS + VODKAS + RUMS + TEQUILAS + GINS + BRANDIES + MARGARITAS + SAKES + LIQUEURS + MEADS + MIXED_DRINKS + WINES + CAVAS + MOCKTAILS + COFFEES + DECAFS + TEAS + WATERS
     all_foods = PIZZAS + APPETIZERS + [item for _n, items, _l in BAR_FOODS.values() for item in items]
     
     # Randomly decide if it's a drink or food
@@ -2592,6 +2807,8 @@ def surprise(bot, trigger, target_override=None):
             giving_message = random.choice(TEA_MESSAGES)
         elif any(word in chosen_item.lower() for word in ['water', 'h2o']):
             giving_message = random.choice(WATER_MESSAGES)
+        elif any(word in chosen_item.lower() for word in ['everclear', 'grain alcohol', '190-proof']):
+            giving_message = random.choice(EVERCLEAR_MESSAGES)
         elif any(word in chosen_item.lower() for word in ['shot', 'bomber']):
             giving_message = random.choice(SHOT_MESSAGES)
         elif any(word in chosen_item.lower() for word in ['beer', 'lager', 'ale', 'stout', 'ipa', 'magners', 'cider']):
@@ -2638,6 +2855,12 @@ def surprise(bot, trigger, target_override=None):
                     status_tag = f" ({bot.nick} is {title} in {channel} ~{_format_dur(mins)})"
                 elif any(w in item_lower for w in ['coffee', 'latte', 'espresso', 'cappuccino', 'decaf']):
                     atype, d = _sober_bot(bot, channel, trigger.nick, chosen_item, 'coffee')
+                elif 'mountain dew' in item_lower or 'dewgarita' in item_lower or item_lower.startswith('a dewgarita'):
+                    if _mountaindew_is_alcoholic(chosen_item):
+                        mins, intensity, title = _apply_bot_alcohol(bot, channel, trigger.nick, chosen_item, is_hard_liquor=False)
+                        status_tag = f" ({bot.nick} is {title} in {channel} ~{_format_dur(mins)})"
+                    else:
+                        atype, d = _sober_bot(bot, channel, trigger.nick, chosen_item, 'mountaindew')
                 elif any(w in item_lower for w in ['tea', 'chai', 'matcha', 'tisane', 'water', 'h2o', 'mocktail', 'virgin']):
                     atype, d = _sober_bot(bot, channel, trigger.nick, chosen_item, 'water')
                 elif any(w in item_lower for w in ['beer', 'ale', 'stout', 'lager', 'ipa', 'pilsner', 'cider', 'magners', 'wine', 'cava', 'champagne', 'prosecco', 'sake', 'mead']):
@@ -2645,6 +2868,8 @@ def surprise(bot, trigger, target_override=None):
                     status_tag = f" ({bot.nick} is {title} in {channel} ~{_format_dur(mins)})"
                 else:
                     mins, intensity, title = _apply_bot_alcohol(bot, channel, trigger.nick, chosen_item, is_hard_liquor=True)
+                    if any(w in item_lower for w in ['everclear', 'grain alcohol', '190-proof']):
+                        mins, intensity, title = _apply_bot_alcohol(bot, channel, trigger.nick, chosen_item, is_hard_liquor=False)
                     status_tag = f" ({bot.nick} is {title} in {channel} ~{_format_dur(mins)})"
 
                 if not status_tag:
@@ -2737,6 +2962,11 @@ _INLINE_DRINK_MAP = {
     'appetizer': ('appetizer', APPETIZERS, FOOD_MESSAGES, 'food'),
     'snack': ('appetizer', APPETIZERS, FOOD_MESSAGES, 'food'),
     'food': ('appetizer', APPETIZERS, FOOD_MESSAGES, 'food'),
+    'everclear': ('everclear', EVERCLEARS, EVERCLEAR_MESSAGES, 'drink'),
+    'md': ('mountaindew', MOUNTAIN_DEWS, COCKTAIL_MESSAGES, 'drink'),
+    'mountaindew': ('mountaindew', MOUNTAIN_DEWS, COCKTAIL_MESSAGES, 'drink'),
+    'mtndew': ('mountaindew', MOUNTAIN_DEWS, COCKTAIL_MESSAGES, 'drink'),
+    'dew': ('mountaindew', MOUNTAIN_DEWS, COCKTAIL_MESSAGES, 'drink'),
 }
 _INLINE_DRINK_MAP.update({
     name: (key, items, FOOD_MESSAGES, 'food')
@@ -2840,6 +3070,7 @@ def barhelp(bot, trigger):
         "BOT INTOXICATION:",
         "  • Buying drinks for the bot makes it progressively drunk in chat! 😵🍺",
         "  • Shots & spirits increase drunkenness faster (+2) than beer & wine (+1).",
+        "  • Everclear is 190 proof and hits even harder (+3).",
         "  • Food ($pizza, $appetizer, $burger, $taco, ...) and coffee/water sober the bot back up! 🍕☕",
         "",
         "DRINKS:",
@@ -2850,6 +3081,7 @@ def barhelp(bot, trigger):
         "  $beer [user] ............ 5 coins",
         "  $b33r [user] ............ 5 coins (1337 speak)",
         "  $shot [user] ............ 7 coins",
+        "  $everclear [user] ....... 12 coins (190 proof! ☢️)",
         "  $vodka [user] ........... 10 coins",
         "  $rum [user] ............. 10 coins",
         "  $tequila [user] ......... 10 coins",
@@ -2871,6 +3103,7 @@ def barhelp(bot, trigger):
         "  $decaf [user] ........... 3 coins",
         "  $tea [user] ............. 3 coins",
         "  $water [user] ........... FREE",
+        "  $md/$mountaindew/$mtndew/$dew [user] ... 4 coins (any Dew flavor ever!)",
         "",
         "FOOD:",
         "  $pizza [user] ........... 15 coins",

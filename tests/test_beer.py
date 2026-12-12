@@ -249,3 +249,100 @@ def test_chips_command_serves_target(beer, db):
     assert len(bot.actions) == 1
     assert 'End3r' in bot.actions[0]
     assert any('Paid 3 coins' in text for text, _d in bot.notices)
+
+
+# --- $everclear ---------------------------------------------------------------
+
+def test_everclear_registered_priced_and_strong(beer):
+    assert list(beer.everclear._commands) == ['everclear']
+    assert beer.PRICES['everclear'] == 12
+    assert 'everclear' in beer.HARD_ALCOHOL_TYPES
+    assert 'everclear' in beer.EXTRA_STRONG_ALCOHOL_TYPES
+    assert len(beer.EVERCLEARS) >= 6
+    assert 'everclear' in beer._INLINE_DRINK_MAP
+    pool = beer.EVERCLEARS
+    assert any('jungle juice' in i.lower() for i in pool)
+
+
+def test_everclear_serves_and_charges(beer, db):
+    bot = _Bot(db)
+    beer.everclear(bot, _Trig('KnownSyntax', 'End3r'))
+    assert len(bot.actions) == 1
+    assert 'End3r' in bot.actions[0]
+    assert any('Paid 12 coins' in text for text, _d in bot.notices)
+
+
+def _bot_drunk_intensity(beer, bot):
+    cache = beer._get_effects_cache(bot)
+    return ((cache.get('#chan') or {}).get('drunk') or {}).get('intensity')
+
+
+def test_everclear_hits_bot_harder_than_vodka(beer, db):
+    bot = _Bot(db)
+    beer.vodka(bot, _Trig('KnownSyntax', 'glitchy'))
+    vodka_level = _bot_drunk_intensity(beer, bot)
+    bot2 = _Bot(db)
+    beer.everclear(bot2, _Trig('KnownSyntax', 'glitchy'))
+    everclear_level = _bot_drunk_intensity(beer, bot2)
+    assert vodka_level == 2
+    assert everclear_level == 3
+    assert any('glitchy is' in a for a in bot2.actions)
+
+
+def test_barhelp_lists_everclear(beer, db):
+    bot = _Bot(db)
+    beer.barhelp(bot, _Trig('KnownSyntax'))
+    pm = '\n'.join(text for text, dest in bot.said if dest == 'KnownSyntax')
+    assert '$everclear [user]' in pm
+
+
+# --- $md / Mountain Dew --------------------------------------------------------
+
+def test_mountaindew_commands_and_flavors(beer):
+    assert list(beer.mountaindew._commands) == ['md', 'mountaindew', 'mtndew', 'dew']
+    flavors = beer.MOUNTAIN_DEWS
+    assert len(flavors) >= 140
+    assert len(set(f.lower() for f in flavors)) == len(flavors)
+    for name in ('Baja Blast', 'Code Red', 'Voltage', 'Pitch Black', 'LiveWire', 'White Out',
+                 'Voo-Dew', 'Major Melon', 'Hard Mountain Dew', 'Kickstart', 'Game Fuel',
+                 'Blue Shock', 'Passionfruit Frenzy', 'Supernova', 'Flamin\' Hot'):
+        assert any(name in f for f in flavors), name
+    assert beer.PRICES['mountaindew'] == beer.PRICES['mocktail'] == 4
+    assert 'mountaindew' in beer.SOBERING_HYDRATION_TYPES
+    for alias in ('md', 'mountaindew', 'mtndew', 'dew'):
+        assert alias in beer._INLINE_DRINK_MAP
+
+
+def test_mountaindew_serves_and_charges(beer, db):
+    bot = _Bot(db)
+    beer.mountaindew(bot, _Trig('KnownSyntax', 'End3r'))
+    assert len(bot.actions) == 1
+    assert 'End3r' in bot.actions[0]
+    assert any('Paid 4 coins' in text for text, _d in bot.notices)
+
+
+def _md_intensity(beer, bot):
+    cache = beer._get_effects_cache(bot)
+    return ((cache.get('#chan') or {}).get('drunk') or {}).get('intensity')
+
+
+def test_mountaindew_sobers_bot_but_hard_dew_does_not(beer, db):
+    bot = _Bot(db)
+    beer.vodka(bot, _Trig('KnownSyntax', 'glitchy'))
+    assert _md_intensity(beer, bot) == 2
+    soda = [f for f in beer.MOUNTAIN_DEWS if not beer._mountaindew_is_alcoholic(f)]
+    beer._serve_item(bot, _Trig('KnownSyntax', 'glitchy'), 'mountaindew', soda[:1], beer.COCKTAIL_MESSAGES)
+    assert (_md_intensity(beer, bot) or 0) < 2
+
+    bot2 = _Bot(db)
+    hard = [f for f in beer.MOUNTAIN_DEWS if 'Hard Mountain Dew' in f]
+    assert hard
+    beer._serve_item(bot2, _Trig('KnownSyntax', 'glitchy'), 'mountaindew', hard[:1], beer.COCKTAIL_MESSAGES)
+    assert _md_intensity(beer, bot2) == 1
+
+
+def test_barhelp_lists_mountaindew(beer, db):
+    bot = _Bot(db)
+    beer.barhelp(bot, _Trig('KnownSyntax'))
+    pm = '\n'.join(text for text, dest in bot.said if dest == 'KnownSyntax')
+    assert '$md/$mountaindew/$mtndew/$dew [user]' in pm

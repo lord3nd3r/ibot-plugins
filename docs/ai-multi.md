@@ -254,6 +254,7 @@ A line addressed to the bot that plainly asks for something a **public, harmless
 | `glitchy pass the joint to DmD` | `$pass DmD joint` |
 | `glitchy get me the weather in Boston` | `$w Boston` |
 | `glitchy flip the table` | `$flip` |
+| `glitchy fire everything at Bob` / `glitchy shoot Bob` / `glitchy nuke Bob` | `$fire everything Bob` / `$fire Bob` / `$fire nuke Bob` (see [fire.md](fire.md)) |
 
 - **Default allowed commands:** `beer.py` drinks/food, `weed.py` sessions, and harmless lookups (`$cat`, `$flip`, `$shrug`, `$karma`, `$seen`, `$w`, `$f`, `$stock`, `$wiki`, `$bal`, `$inv`, moo stats, etc.).
 - **Never auto-run:** anything not public, anything involving amounts/numbers (bets, transfers), and moderation/admin/economy commands (antispam, jpq, opme, join, `$give`, `$mug`, `$tell`, `$quote`, `$vote`, `$autovoice`, and similar).

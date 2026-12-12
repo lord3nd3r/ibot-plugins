@@ -32,6 +32,7 @@ All prices are in **coins** (🪙). When specifying a target user or the bot (`[
 | `$beer [nick]` | — | 5 🪙 | Serve a random beer 🍺 |
 | `$b33r [nick]` | — | 5 🪙 | Serve a beer in 1337 speak 🍺 |
 | `$shot [nick]` | — | 7 🪙 | Serve a random shot 🥃 |
+| `$everclear [nick]` | — | 12 🪙 | 190-proof Everclear grain alcohol 🥃☢️. Hits the bot harder (+3 drunkenness) than other spirits (+2) |
 | `$vodka [nick]` | — | 10 🪙 | Premium vodka 🥃 |
 | `$rum [nick]` | — | 10 🪙 | Spiced rum 🏴‍☠️🥃 |
 | `$tequila [nick]` | — | 10 🪙 | Fine tequila 🇲🇽🥃 |
@@ -50,6 +51,7 @@ All prices are in **coins** (🪙). When specifying a target user or the bot (`[
 | `$decaf [nick]` | `$decaffeinated` | 3 🪙 | Decaf coffee ☕😴 |
 | `$tea [nick]` | `$cuppa` | 3 🪙 | Tea 🍵 |
 | `$water [nick]` | `$hydrate` | Free | Water (Responsible hydration!) 💧 |
+| `$md [nick]` | `$mountaindew`, `$mtndew`, `$dew` | 4 🪙 | Mountain Dew 🥤🟢, a random pick from every Mountain Dew flavor and variety ever released (Baja Blast, Code Red, Voltage, Game Fuel, Kickstart, Voo-Dew, Hard Mountain Dew, international exclusives, and more). Non-alcoholic, so it sobers the bot like a mocktail; Hard Mountain Dew and Dewgarita servings count as a light drink |
 | `$pizza [nick]` | — | 15 🪙 | Pizza 🍕 |
 | `$appetizer [nick]` | `$snack`, `$food` | 8 🪙 | Appetizer 🍽️ |
 | `$burger [nick]` | `$burgers` | 10 🪙 | Burger 🍔 |
@@ -136,6 +138,7 @@ When users buy drinks or food for the bot (e.g. `$beer <botnick>`, `$shot <botni
 ### Getting the Bot Drunk
 * **Beers / Ciders / Wines / Meads** (`$beer`, `$magners`, `$wine`, `$cava`, `$mead`, `$sake`):
   * **+1 Intensity Level**, adds **~45 minutes** duration.
+* **Everclear** (`$everclear <botnick>`): 190 proof, so **+3 Intensity Levels**.
 * **Shots / Spirits / Cocktails** (`$shot`, `$whiskey`, `$scotch`, `$irish`, `$vodka`, `$rum`, `$tequila`, `$gin`, `$brandy`, `$margarita`, `$liqueur`, `$drink`):
   * **+2 Intensity Levels**, adds **~60 minutes** duration.
 * **Intoxication Levels**:

@@ -401,6 +401,63 @@ def _is_time_question(text):
     return bool(_TIME_INTENT_RE.search(t)) and not bool(_TIME_NON_CURRENT_RE.search(t))
 
 
+# Channel-review requests must actually be about THIS channel/chat/backlog.
+# "summary" / "what happened" alone also fits world and news questions
+# ("summary of computer technology today", "what happened in the tech world
+# today?"), which belong to normal AI with web search.
+_REVIEW_CHANNEL_ANCHOR_RE = re.compile(
+    r'(?:^|\s)#[A-Za-z0-9_\-\[\]\\`^{}|]+'
+    r'|\b(?:channel|chan|chat|room|backlog|logs?|conversation|convo|here|in\s+here)\b'
+    r'|\bwhat(?:\s+did|\x27d)?\s+i\s+miss(?:ed)?\b'
+    r'|\b(?:catch\s+me\s+up|fill\s+me\s+in)\b(?!\s+(?:on|about)\s+(?!#)(?!(?:the\s+|this\s+)?(?:channel|chan|chat|room|backlog|here)\b))',
+    re.IGNORECASE,
+)
+# Explicitly NOT about the channel.
+_REVIEW_NOT_CHANNEL_RE = re.compile(
+    r'\bnot\s+(?:of\s+|about\s+|in\s+)?(?:this|the)\s+(?:channel|chan|chat|room)\b'
+    r'|\bnot\s+(?:chan|channel)[- ]specific\b',
+    re.IGNORECASE,
+)
+# Outside subjects: world / news / a topic beyond the chat.
+_REVIEW_OUTSIDE_TOPIC_RE = re.compile(
+    r'\b(?:world|news|headlines?|global(?:ly)?|topical|technolog(?:y|ies)|tech|technocracy|'
+    r'politics|political|sports?|science|economy|markets?|crypto|stocks?)\b',
+    re.IGNORECASE,
+)
+
+
+def _review_about_channel(text):
+    """True if a review-intent line is about this channel rather than the outside world."""
+    t = text or ''
+    if _REVIEW_NOT_CHANNEL_RE.search(t):
+        return False
+    anchored = bool(_REVIEW_CHANNEL_ANCHOR_RE.search(t))
+    if anchored:
+        return True
+    if _REVIEW_OUTSIDE_TOPIC_RE.search(t):
+        return False
+    return True
+
+
+_OUTSIDE_TOPIC_ASK_RE = re.compile(
+    r'\b(?:summar(?:y|ize|ise)|overview|recap|headlines?|news|what(?:\x27s| is| has)?\s+(?:happened|happening|going\s+on)|'
+    r'tell\s+me\s+about|catch\s+me\s+up|update\s+me)\b',
+    re.IGNORECASE,
+)
+
+
+def _outside_topic_search_needed(text):
+    """World/news/topic summary questions (not about this channel) need web search."""
+    t = (text or '').strip()
+    if not t or t.startswith('$'):
+        return False
+    if not (_REVIEW_OUTSIDE_TOPIC_RE.search(t) or _REVIEW_NOT_CHANNEL_RE.search(t)):
+        return False
+    if _REVIEW_CHANNEL_ANCHOR_RE.search(t) and not _REVIEW_NOT_CHANNEL_RE.search(t):
+        return False
+    return bool(_OUTSIDE_TOPIC_ASK_RE.search(t) or _REVIEW_NOT_CHANNEL_RE.search(t))
+
+
 def _detect_review_mode(user_message):
     """Return (review_mode, is_summary_request) for a message addressed to the bot."""
     text = user_message or ''
@@ -417,6 +474,10 @@ def _detect_review_mode(user_message):
                 review_mode = False
     # "revise/fix/redo the summary" corrects the last answer, not a new recap.
     if review_mode and _SUMMARY_CORRECTION_RE.search(text):
+        review_mode = False
+    # World/news/topic questions ("what happened in the tech world today?")
+    # are not channel recaps unless they point at the channel/chat/backlog.
+    if review_mode and text.strip() != '^^' and not _review_about_channel(text):
         review_mode = False
     is_summary_request = review_mode and bool(_SUMMARY_INTENT_RE.search(text))
     return review_mode, is_summary_request
@@ -8551,6 +8612,9 @@ _NL_DEFAULT_ALLOW = frozenset((
     'burger burgers taco tacos fries wings hotdog hotdogs nachos burrito burritos sushi steak donut donuts '
     'ramen bacon sandwich sandwiches cookie cookies icecream popcorn pretzel pretzels cake '
     'chips potatochips crisps doritos dorito '
+    'everclear '
+    'md mountaindew mtndew dew '
+    'bitches bitch '
     # weed.py sessions / gifts
     'weed bong joint jay doobie spliff keef kief trip shrooms mushrooms acid lsd peyote mescaline toke edibles edible '
     'dab dabs blunt vape hash munchies w33d sober unhigh pass weedhelp '
@@ -8611,9 +8675,31 @@ _NL_SYNONYMS = {
     "flamin' hot doritos": ('doritos', None),
     'salsa verde doritos': ('doritos', None),
     'spicy nacho doritos': ('doritos', None),
+    # 190-proof grain alcohol
+    'grain alcohol': ('everclear', None), '190 proof': ('everclear', None),
+    '190-proof': ('everclear', None), 'ever clear': ('everclear', None),
+    # Mountain Dew. Bare "md" only counts inside a plain drink request
+    # ("get me an md"); ordinary chat never reaches this parser.
+    'md': ('mountaindew', None),
+    'bitchez': ('bitches', None), 'more bitches': ('bitches', None),
+    'mountain dew': ('mountaindew', None),
+    'mtn dew': ('mountaindew', None),
+    'mt dew': ('mountaindew', None),
+    'mountain dews': ('mountaindew', None),
+    'mtn dews': ('mountaindew', None),
+    'a dew': ('mountaindew', None),
+    'baja blast': ('mountaindew', None),
+    'code red': ('mountaindew', None),
+    'livewire': ('mountaindew', None),
+    'live wire': ('mountaindew', None),
+    'major melon': ('mountaindew', None),
+    'pitch black': ('mountaindew', None),
+    'baja blast zero': ('mountaindew', None),
+    'diet mountain dew': ('mountaindew', None),
+    'diet mtn dew': ('mountaindew', None),
 }
 _NL_VERB = (r"(?:get|grab|fetch|bring|give|gimme|hand|pass|pour|serve|make|fix|roll(?:\s+up)?|pack|light(?:\s+up)?|"
-            r"spark(?:\s+up)?|fire\s+up|load(?:\s+up)?|order|buy|toss|throw|whip\s+up|crack\s+open|flip|show|"
+            r"spark(?:\s+up)?|fire\s+up|load(?:\s+up)?|order|buy|send|toss|throw|whip\s+up|crack\s+open|flip|show|"
             r"hook\s+\S+\s+up\s+with)")
 _NL_REQUEST_RE = re.compile(
     r"(?:^|[,;.!]\s*|\b(?:please|pls|plz|yo|hey|bro|dude|man|ok|okay|so|now|just|go|quick)\s+)"
@@ -8742,7 +8828,8 @@ def _nl_parse_action(text, catalog, allowed, users, asker, bot_nick):
     rq = _NL_REQUEST_RE.search(t)
     if not rq:
         return None
-    if re.search(r"\b\d+\b", t):
+    # "190 proof" names Everclear; it is not an amount.
+    if re.search(r"\b\d+\b", re.sub(r"\b190[\s-]*proof\b", " ", t, flags=re.I)):
         return None  # amounts/bets/transfers are never auto-run
     after_orig = t[rq.start():]
     after = after_orig.lower()
@@ -8909,6 +8996,66 @@ def _nl_try_action(bot, trigger, user_message, is_pm):
         except Exception:
             pass
         return False
+def _load_fire_module():
+    """Load the sibling fire plugin (weapons / $fire) for plain-English routing."""
+    import importlib.util
+    import sys
+    live = sys.modules.get('ibot_plugins.fire')
+    if live is not None:
+        return live
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fire.py')
+    existing = sys.modules.get('glitchy_fire_nl')
+    if existing is not None:
+        return existing
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location('glitchy_fire_nl', path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules['glitchy_fire_nl'] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop('glitchy_fire_nl', None)
+        return None
+    return mod
+
+
+def _nl_fire_try(bot, trigger, line, is_pm):
+    """Route addressed weapons requests ("glitchy fire everything at Bob",
+    "glitchy shoot Bob", "glitchy nuke Bob") into $fire. Returns True if handled."""
+    try:
+        on, _allow, deny = _nl_cfg(bot)
+        if not on or 'fire' in deny:
+            return False
+        mod = _load_fire_module()
+        if mod is None:
+            return False
+        args = mod.parse_plain_english(line, str(getattr(bot, 'nick', '') or ''), addressed=True)
+        if not args:
+            return False
+        last = bot.memory.setdefault('grok_nl_last', {})
+        key = str(trigger.nick).lower()
+        now = time.time()
+        if now - float(last.get(key, 0) or 0) < _NL_EXTRA_COOLDOWN:
+            return True  # swallow repeats, same as other plain-English commands
+        last[key] = now
+        pname = _nl_execute(bot, trigger, 'fire', args, is_pm)
+        if not pname:
+            last.pop(key, None)
+            return False
+        _log(bot).info('nl fire: %s in %s -> %sfire %s (plugin %s)', trigger.nick, trigger.sender,
+                       _cmd_display_prefix(bot), args, pname)
+        return True
+    except Exception:
+        try:
+            _log(bot).exception('nl fire failed')
+        except Exception:
+            pass
+        return False
+
+
 # ==================== end natural-language actions ====================
 
 
@@ -9372,6 +9519,11 @@ def handle(bot, trigger, _intent_decided=False):
 
     # Plain-language requests for a harmless public command ("glitchy get me a beer",
     # "glitchy roll up a joint"): run the real command through ibot's dispatcher.
+    # Plain-English weapons requests ("glitchy fire everything at Bob", "glitchy shoot Bob"):
+    # run $fire from fire.py. Only reached for addressed lines / PMs.
+    if not action_bot_mentioned and _nl_fire_try(bot, trigger, line, is_pm):
+        return
+
     if not action_bot_mentioned and _nl_try_action(bot, trigger, user_message, is_pm):
         return
 
@@ -10460,7 +10612,8 @@ def handle(bot, trigger, _intent_decided=False):
             wants_sources = False
         else:
             search_mode = (_channel_always_search or bool(_SEARCH_INTENT_RE.search(user_message))
-                           or _factcheck_search_needed(user_message))
+                           or _factcheck_search_needed(user_message)
+                           or _outside_topic_search_needed(user_message))
             wants_sources = bool(_WANTS_SOURCES_RE.search(user_message))
             # If user is asking for sources/URLs, force search so the API returns real citations
             if wants_sources:

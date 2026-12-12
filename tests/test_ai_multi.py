@@ -2150,3 +2150,218 @@ def test_send_midline_action_goes_out_as_one_clean_me(ai, stateful_ai_bot):
     assert said == []
     assert acted == [("flails upside down then spins midair to land on Peorth's shoulders "
                       "and retaliates with a dramatic headflip on Peorth", '#computertech')]
+
+
+# --- plain-English everclear ---------------------------------------------------
+
+@pytest.mark.parametrize('text,expected', [
+    ('get me some everclear', ('everclear', '')),
+    ('give KnownSyntax an everclear', ('everclear', 'KnownSyntax')),
+    ('give KnownSyntax some grain alcohol', ('everclear', 'KnownSyntax')),
+    ('get me some 190 proof', ('everclear', '')),
+    ('give KnownSyntax some 190-proof', ('everclear', 'KnownSyntax')),
+    ('buy KnownSyntax everclear', ('everclear', 'KnownSyntax')),
+    ('give KnownSyntax 5 beers', None),
+])
+def test_nl_everclear_requests(ai, text, expected):
+    allowed = {n: {'name': n, 'plugin': 'beer'} for n in ai._NL_DEFAULT_ALLOW}
+    users = {'knownsyntax': 'KnownSyntax', 'weasel': 'weasel'}
+    assert 'everclear' in ai._NL_DEFAULT_ALLOW
+    assert ai._nl_parse_action(text, {}, allowed, users, 'weasel', 'glitchy') == expected
+
+
+# --- plain-English Mountain Dew ------------------------------------------------
+
+@pytest.mark.parametrize('text,expected', [
+    ('get me a mountain dew', ('mountaindew', '')),
+    ('give KnownSyntax a mtn dew', ('mountaindew', 'KnownSyntax')),
+    ('get me some baja blast', ('mountaindew', '')),
+    ('buy KnownSyntax a code red', ('mountaindew', 'KnownSyntax')),
+    ('get me an md', ('mountaindew', '')),
+    ('give KnownSyntax an md', ('mountaindew', 'KnownSyntax')),
+    ('get me a dew', ('mountaindew', '')),
+    ('give Dew a beer', ('beer', 'Dew')),
+    ('give MD a beer', ('beer', 'MD')),
+    ('md is a doctor', None),
+])
+def test_nl_mountaindew_requests(ai, text, expected):
+    allowed = {n: {'name': n, 'plugin': 'beer'} for n in ai._NL_DEFAULT_ALLOW}
+    users = {'knownsyntax': 'KnownSyntax', 'weasel': 'weasel', 'dew': 'Dew', 'md': 'MD'}
+    for name in ('md', 'mountaindew', 'mtndew', 'dew'):
+        assert name in ai._NL_DEFAULT_ALLOW
+    assert ai._nl_parse_action(text, {}, allowed, users, 'weasel', 'glitchy') == expected
+
+
+# --- plain-English bitches -----------------------------------------------------
+
+@pytest.mark.parametrize('text,expected', [
+    ('get me some bitches', ('bitches', '')),
+    ('give Syndus some bitches', ('bitches', 'Syndus')),
+    ('send some bitches to Syndus', ('bitches', 'Syndus')),
+    ('send Syndus some bitches', ('bitches', 'Syndus')),
+    ('send me some bitches', ('bitches', '')),
+    ('get me more bitches', ('bitches', '')),
+    ('send some beer to Syndus', ('beer', 'Syndus')),
+    ('send Syndus a beer', ('beer', 'Syndus')),
+])
+def test_nl_bitches_requests(ai, text, expected):
+    allowed = {n: {'name': n, 'plugin': 'bitches'} for n in ai._NL_DEFAULT_ALLOW}
+    users = {'syndus': 'Syndus', 'weasel': 'weasel'}
+    assert 'bitches' in ai._NL_DEFAULT_ALLOW
+    assert ai._nl_parse_action(text, {}, allowed, users, 'weasel', 'glitchy') == expected
+
+
+# --- #computertech: world/news questions must not become channel reviews -----
+
+def _would_web_search(ai, text):
+    """Mirror the search_mode decision: review turns search off."""
+    review, _ = ai._detect_review_mode(text)
+    if review:
+        return False
+    return (bool(ai._SEARCH_INTENT_RE.search(text))
+            or ai._factcheck_search_needed(text)
+            or ai._outside_topic_search_needed(text))
+
+
+_COMPUTERTECH_WORLD_LINES = [
+    "Give me an overall summary of comp tech today. I mean topical, likely to involve weight of technocracy: silicon valley has been a point of papal Leo\u2019s talking.",
+    "Give me an overall summary of computer technology today. I mean topical, likely to involve weight of technocracy: silicon valley has been a point of papal Leo\u2019s talking.",
+    "what happened in the tech world today?",
+    "what tech headlines happened today?",
+    "I think they mean computer technology as a whole, not of this channel",
+    "what happened today in politics",
+    "what happened in politics today",
+    "summary of world news today",
+    "Give me an overall summary of computer technology today",
+    "catch me up on the news",
+    "fill me in on world news",
+    "summary of global headlines",
+]
+
+
+@pytest.mark.parametrize('line', _COMPUTERTECH_WORLD_LINES)
+def test_world_news_questions_do_not_trigger_channel_review(ai, line):
+    review, summary = ai._detect_review_mode(line)
+    assert review is False, line
+    assert summary is False, line
+
+
+@pytest.mark.parametrize('line', _COMPUTERTECH_WORLD_LINES)
+def test_world_news_questions_trigger_web_search(ai, line):
+    assert _would_web_search(ai, line) is True, line
+
+
+_CHANNEL_REVIEW_LINES = [
+    "give an overall summary of #computertech today",
+    "glitchy give an overall summary of #computertech today".replace("glitchy ", "", 1),
+    "what happened in here today",
+    "what happened in here",
+    "what happened in chat",
+    "what did I miss",
+    "what did i miss today",
+    "summarize the channel",
+    "catch me up",
+    "catch me up on #chan",
+    "summarize chat today",
+    "tl;dr of this channel",
+    "summarize the backlog",
+    "recap the channel",
+    "what happened today",
+    "what's going on",
+]
+
+
+@pytest.mark.parametrize('line', _CHANNEL_REVIEW_LINES)
+def test_channel_summary_requests_still_trigger_review(ai, line):
+    review, _ = ai._detect_review_mode(line)
+    assert review is True, line
+
+
+def test_caret_review_unchanged(ai):
+    assert ai._detect_review_mode('^^') == (True, False)
+
+
+def test_outside_topic_search_ignores_channel_requests_and_commands(ai):
+    assert ai._outside_topic_search_needed('summarize the channel') is False
+    assert ai._outside_topic_search_needed('summary of #computertech today') is False
+    assert ai._outside_topic_search_needed('$news today') is False
+    assert ai._outside_topic_search_needed('lol tech is cool') is False
+
+
+# --- plain-English weapons (fire.py) ------------------------------------------
+
+@pytest.mark.parametrize('line,expected', [
+    ('glitchy fire everything at Bob', 'everything Bob'),
+    ('glitchy fire everything on Bob', 'everything Bob'),
+    ('glitchy fire all weapons at Bob', 'everything Bob'),
+    ('glitchy fire lasers at Bob', 'lasers Bob'),
+    ('glitchy fire photon torpedoes at Bob', 'torpedoes Bob'),
+    ('glitchy fire the orbital cannon at Bob', 'orbital Bob'),
+    ('glitchy fire a nuke at Bob', 'nuke Bob'),
+    ('glitchy shoot Bob', 'Bob'),
+    ('glitchy shjoot Bob', 'Bob'),
+    ('glitchy shoot Bob with lasers', 'lasers Bob'),
+    ('glitchy nuke Bob', 'nuke Bob'),
+    ('glitchy vaporize Bob', 'orbital Bob'),
+    ('glitchy obliterate Bob', 'orbital Bob'),
+    ('glitchy blast Bob', 'Bob'),
+    ('glitchy open fire on Bob', 'Bob'),
+    ('glitchy launch missiles at Bob', 'missiles Bob'),
+    ('glitchy launch the bees at Bob', 'bees Bob'),
+    ('fire everything at Bob glitchy', 'everything Bob'),
+    ('glitchy can you shoot Bob?', 'Bob'),
+])
+def test_nl_fire_requests(ai, line, expected):
+    mod = ai._load_fire_module()
+    assert mod is not None
+    assert mod.parse_plain_english(line, 'glitchy') == expected
+
+
+@pytest.mark.parametrize('line', [
+    'glitchy shoot me a link',
+    'glitchy shoot me a message',
+    'glitchy fire up the grill',
+    'glitchy how do you shoot a basketball?',
+    'glitchy what is a railgun?',
+    'glitchy what is a nuke?',
+    'glitchy shoot the shit with Bob',
+    'glitchy fire away',
+    'glitchy use my first ability on Bob',
+    'glitchy give Bob a burger',
+    'glitchy send some bitches to Bob',
+    'shoot Bob',
+])
+def test_nl_fire_ignores_chat_and_questions(ai, line):
+    mod = ai._load_fire_module()
+    assert mod.parse_plain_english(line, 'glitchy') is None
+
+
+def test_nl_fire_try_runs_fire_command(ai, tmp_path, monkeypatch):
+    bot = stateful_ai_bot(ai, tmp_path)
+    bot.config.ai_multi.nl_actions = 'on'
+    calls = []
+
+    def fake_execute(_bot, _trigger, cmd, args, is_pm):
+        calls.append((cmd, args, is_pm))
+        return 'fire'
+
+    monkeypatch.setattr(ai, '_nl_execute', fake_execute)
+    trig = _NLRemindLine('glitchy fire everything at Bob')
+    assert ai._nl_fire_try(bot, trig, 'glitchy fire everything at Bob', False) is True
+    assert calls == [('fire', 'everything Bob', False)]
+    # repeat inside the plain-English cooldown is swallowed, not run twice
+    assert ai._nl_fire_try(bot, trig, 'glitchy shoot Bob', False) is True
+    assert len(calls) == 1
+    # ordinary chat falls through to the AI
+    trig2 = _NLRemindLine('glitchy shoot me a link')
+    trig2.nick = 'Carol'
+    assert ai._nl_fire_try(bot, trig2, 'glitchy shoot me a link', False) is False
+    assert len(calls) == 1
+
+
+def test_nl_fire_try_respects_nl_actions_off(ai, tmp_path, monkeypatch):
+    bot = stateful_ai_bot(ai, tmp_path)
+    bot.config.ai_multi.nl_actions = 'off'
+    monkeypatch.setattr(ai, '_nl_execute', lambda *a, **k: 'fire')
+    trig = _NLRemindLine('glitchy fire everything at Bob')
+    assert ai._nl_fire_try(bot, trig, 'glitchy fire everything at Bob', False) is False
