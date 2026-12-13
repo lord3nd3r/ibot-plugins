@@ -47,7 +47,7 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 | [📬 Tell](docs/tell.md) | Leave offline messages for users, delivered when they next speak (`$tell`) |
 | [👁️ Seen](docs/seen.md) | Report when a user was last seen in the channel |
 | [🌲 Hunting Game](docs/hunt.md) | Wildlife hunting game with guns, permits, ammo, and steady aim mechanics |
-| [ᓚᘏᗢ Cat](docs/cat.md) | Print a random unicode cat (`$cat`) |
+| [ᓚᘏᗢ Cat](docs/cat.md) | Print a random unicode cat (`$cat`, also mid-sentence like `need to eat some $cat`) |
 | [💅 Bitches](docs/bitches.md) | `$bitches [nick]` rounds up some bitches, Gone in 60 Seconds style |
 | [🎯 Weapons / Fire Everything](docs/fire.md) | bMotion-style weapons: `$fire <target>`, `$fire <weapon> at <target>`, `$fire everything at <target>`, `$nuke`, `$arsenal`; plain-English `glitchy shoot <nick>` / `glitchy fire everything at <nick>` |
 | [⚡ Powers](docs/power.md) | Each chatter can save up to two canon superpowers; glitchy remembers them (`$power`, `$power add`, `$power add <1|2> <desc>` to set a slot, `$power list`, `$power help`, `$power on`/`off` per channel, off by default) |

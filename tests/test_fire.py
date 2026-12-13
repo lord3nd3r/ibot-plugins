@@ -322,3 +322,111 @@ def test_plain_english_pm_without_address(fire):
     assert fire.parse_plain_english('shoot Bob', 'glitchy', addressed=True) == 'Bob'
     assert fire.parse_plain_english('fire everything at Bob', 'glitchy', addressed=True) == 'everything Bob'
     assert fire.parse_plain_english('shoot Bob', 'glitchy', addressed=False) is None
+
+
+
+# --- no-repeat template tracking ---------------------------------------------
+
+def _track_picks(fire, monkeypatch):
+    picks = []
+    orig = fire._pick_template
+
+    def spy(pool, channel, bucket, choice=None):
+        picked = orig(pool, channel, bucket, choice)
+        picks.append((str(channel), bucket, picked, len(pool)))
+        return picked
+
+    monkeypatch.setattr(fire, '_pick_template', spy)
+    return picks
+
+
+def _assert_no_back_to_back(picks):
+    prev = {}
+    for channel, bucket, picked, size in picks:
+        key = (channel, bucket)
+        if size > 1 and key in prev:
+            assert prev[key] != picked, (key, picked)
+        prev[key] = picked
+
+
+def test_every_pool_has_at_least_two_templates(fire):
+    for key, spec in list(fire.WEAPONS.items()) + [('everything', fire.EVERYTHING)]:
+        for outcome in ('hit', 'crit', 'fatal', 'miss', 'backfire'):
+            assert len(spec[outcome]) >= 2, (key, outcome)
+            assert len(set(spec[outcome])) == len(spec[outcome]), (key, outcome)
+    for pool in (fire.SELF_LINES, fire.BOT_LINES, fire.WILD_LINES):
+        assert len(pool) >= 2
+    assert len(fire.EVERYTHING['fatal']) >= 10
+    assert len(fire.EVERYTHING['crit']) >= 6
+
+
+def test_everything_never_repeats_back_to_back(fire, monkeypatch):
+    picks = _track_picks(fire, monkeypatch)
+    bot = _Bot()
+    for i in range(400):
+        fire._last_used.clear()
+        fire.cmd_fireeverything(bot, _Trig('User%d' % (i % 7), 'Bob'))
+    assert len(picks) == 400
+    _assert_no_back_to_back(picks)
+    # every everything outcome actually came up
+    assert {b[1] for _c, b, _p, _s in picks if isinstance(b, tuple)} == {'hit', 'crit', 'fatal', 'miss', 'backfire'}
+
+
+def test_normal_weapons_never_repeat_back_to_back(fire, monkeypatch):
+    picks = _track_picks(fire, monkeypatch)
+    bot = _Bot()
+    cmds = [fire.fire, fire.cmd_nuke, fire.cmd_lasers, fire.cmd_torpedo, fire.cmd_phaser,
+            fire.cmd_railgun, fire.cmd_missiles, fire.cmd_orbital, fire.cmd_blast]
+    n = 0
+    for i in range(1500):
+        fire._last_used.clear()
+        fn = cmds[i % len(cmds)]
+        args = 'Bob' if fn is not fire.fire else ('%s Bob' % list(fire.WEAPONS)[i % len(fire.WEAPONS)])
+        fn(bot, _Trig('User%d' % (i % 5), args))
+        n += 1
+    assert len(picks) == n
+    assert all(size > 1 for _c, _b, _p, size in picks)
+    _assert_no_back_to_back(picks)
+
+
+def test_no_repeat_is_per_channel(fire):
+    fire._last_template.clear()
+    pool = [('say', 'a'), ('say', 'b')]
+    fire._last_template[('#one', 'x')] = pool[0]
+    assert fire._pick_template(pool, '#one', 'x') == pool[1]
+    # other channel has its own memory
+    fire._last_template[('#two', 'x')] = pool[1]
+    assert fire._pick_template(pool, '#two', 'x') == pool[0]
+
+
+def test_single_template_pool_still_works(fire):
+    only = [('say', 'only')]
+    assert fire._pick_template(only, '#c', 'solo') == only[0]
+    assert fire._pick_template(only, '#c', 'solo') == only[0]
+
+
+def test_special_lines_no_repeat(fire, monkeypatch):
+    picks = _track_picks(fire, monkeypatch)
+    bot = _Bot()
+    for i in range(60):
+        fire._last_used.clear()
+        fire.fire(bot, _Trig('End3r', 'End3r'))
+        fire._last_used.clear()
+        fire.fire(bot, _Trig('End3r', 'glitchy'))
+        fire._last_used.clear()
+        fire.fire(bot, _Trig('End3r', None))
+    _assert_no_back_to_back(picks)
+
+
+def test_all_templates_format_and_fit_one_line(fire):
+    for key, spec in list(fire.WEAPONS.items()) + [('everything', fire.EVERYTHING)]:
+        for outcome in ('hit', 'crit', 'fatal', 'miss', 'backfire'):
+            for choice in spec[outcome]:
+                for target in ('Bob', 'SomeLongNickname'):
+                    _kind, text, got = fire.build_attack(key, target, 'End3r', 'glitchy', outcome, choice)
+                    assert got == outcome
+                    assert '{' not in text and '}' not in text
+                    assert '\n' not in text
+                    assert len(text) <= 400, (key, outcome, len(text))
+                    if key == 'everything':
+                        assert len(text) <= 360, (outcome, len(text), text)

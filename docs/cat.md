@@ -23,6 +23,7 @@ Print a random unicode cat.
 | Command | Description |
 |---------|-------------|
 | `$cat` | Say one of 15 unicode cats (never the same one twice in a row) |
+| `$cat` mid-sentence | Typing `$cat` anywhere in a message (e.g. `need to eat some $cat` or `need to eat some $cat!`) prints a cat too |
 
 ---
 
@@ -31,7 +32,11 @@ Print a random unicode cat.
 ```
 <User> $cat
 <Glitchy> ฅ^•ﻌ•^ฅ
+<User> need to eat some $cat
+<Glitchy> ᓚᘏᗢ
 ```
+
+Messages that start with `$` are handled as normal commands, so `$cat` at the start of a line prints exactly one cat.
 
 ---
 
