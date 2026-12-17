@@ -51,6 +51,7 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 | [💅 Bitches](docs/bitches.md) | `$bitches [nick]` rounds up some bitches, Gone in 60 Seconds style |
 | [🎯 Weapons / Fire Everything](docs/fire.md) | bMotion-style weapons: `$fire <target>`, `$fire <weapon> at <target>`, `$fire everything at <target>`, `$nuke`, `$arsenal`; plain-English `glitchy shoot <nick>` / `glitchy fire everything at <nick>` |
 | [⚡ Powers](docs/power.md) | Each chatter can save up to two canon superpowers; glitchy remembers them (`$power`, `$power add`, `$power add <1|2> <desc>` to set a slot, `$power list`, `$power help`, `$power on`/`off` per channel, off by default) |
+| [🏓 CTCP Ping](docs/ping.md) | Colored CTCP latency meter (`$ping`, `$ping <nick>`) with 10-segment bar, emoji speed tiers, and plain-English `glitchy ping me` |
 | [📋 Help Link](docs/commands.md) | `$help` / `$commands` / `$cmds` link to this page and the `#glitchy` support channel |
 
 ---

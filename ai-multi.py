@@ -8619,7 +8619,7 @@ _NL_DEFAULT_ALLOW = frozenset((
     'weed bong joint jay doobie spliff keef kief trip shrooms mushrooms acid lsd peyote mescaline toke edibles edible '
     'dab dabs blunt vape hash munchies w33d sober unhigh pass weedhelp '
     # harmless fun / info lookups
-    'cat flip shrug moocount mymoo mootop karma seen w f stock wiki bal inv highscore jail'
+    'cat flip shrug moocount mymoo mootop karma seen w f stock wiki bal inv highscore jail ping'
 ).split())
 # Never auto-run, whatever the config says (plus every non-public command).
 _NL_HARD_DENY_PLUGINS = frozenset(('admin', 'botadmin', 'autoop', 'antispam', 'antiflood', 'jpq', 'opme', 'join',
@@ -8797,6 +8797,23 @@ def _nl_channel_users(bot, channel):
         return {}
 
 
+_NL_PING_RE = re.compile(
+    r"^(?:(?:can|could|would|will)\s+(?:you|u)\s+|please\s+|pls\s+|plz\s+|yo\s+|hey\s+|go\s+ahead\s+and\s+)?"
+    r"(?:"
+    r"ping\s+(?P<target>[^\s,!?.]+)"
+    r"|(?:(?:check|test|measure|get|show)\s+|what(?:'s|s|\s+is)\s+)?my\s+ping"
+    r"|(?:(?:check|test|measure|get|show)\s+|what(?:'s|s|\s+is)\s+)(?P<poss>[^\s,!?.']+)'s\s+ping"
+    r")(?:\s+(?:please|pls|plz|for\s+me|right\s+now|now))?[\s!.?]*$",
+    re.IGNORECASE)
+_NL_PING_STOPWORDS = frozenset({
+    'pong', 'test', 'time', 'lag', 'high', 'low', 'bad', 'good', 'spike', 'spikes',
+    'rate', 'it', 'that', 'this', 'the', 'a', 'an', 'back', 'again', 'please', 'pls',
+    'plz', 'now', 'here', 'there', 'up', 'out', 'in', 'on', 'off', 'all', 'everyone',
+    'channel', 'room', 'server', 'irc', 'google', 'cloudflare', 'localhost',
+})
+_NL_PING_NICK_RE = re.compile(r"^[A-Za-z_\-\[\]\\^{}|`][A-Za-z0-9_\-\[\]\\^{}|`]{0,31}$")
+
+
 _NL_PASS_RE = re.compile(
     r"^(?:(?:can|could|would)\s+(?:you|u)\s+|please\s+|pls\s+|yo\s+|hey\s+)?pass\s+(?:me\s+)?"
     r"(?:it|that|(?:(?:the|that|this|your|ur|a)\s+)?(?P<item>joint|blunt|bong|bowl|pipe|spliff|doobie|jay|j|dab(?:\s+rig)?|vape))"
@@ -8811,6 +8828,20 @@ def _nl_parse_action(text, catalog, allowed, users, asker, bot_nick):
         return None
     if _NL_HELP_FORM_RE.search(t) or _NL_NOT_REQUEST_RE.search(t):
         return None
+    pgm = _NL_PING_RE.match(t)
+    if pgm:
+        if 'ping' not in allowed:
+            return None
+        raw_who = pgm.group('target') or pgm.group('poss')
+        wl = (raw_who or '').lower()
+        if wl in ('yourself', 'urself', 'you', 'u'):
+            return 'ping', str(bot_nick or '')
+        if not raw_who or wl in _NL_SELF_WORDS:
+            return 'ping', ''
+        if wl in _NL_PING_STOPWORDS or not _NL_PING_NICK_RE.match(raw_who):
+            return None
+        hit = users.get(wl) if isinstance(users, dict) else next((str(u) for u in (users or ()) if str(u).lower() == wl), None)
+        return 'ping', (hit or raw_who)
     pm = _NL_PASS_RE.match(t)
     if pm:
         if 'pass' not in allowed:

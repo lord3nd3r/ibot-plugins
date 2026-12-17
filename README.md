@@ -181,6 +181,7 @@ Click a name for the full command list and notes. [`commands.md`](commands.md) i
 | **cat** | Prints a random unicode cat (`$cat`) | [docs/cat.md](docs/cat.md) |
 | **power** | Each chatter can save up to two canon superpowers that glitchy remembers (`$power`, `$power list`, `$power help`, `$power on`/`off` per channel, off by default) | [docs/power.md](docs/power.md) |
 | **fire** | bMotion-style weapons: `$fire <target>`, `$fire <weapon> at <target>`, `$fire everything at <target>`, plus `$nuke`, `$laser`, `$arsenal` and plain-English `glitchy shoot <nick>` | [docs/fire.md](docs/fire.md) |
+| **ping** | Colored CTCP latency meter (`$ping [nick]`) with 10-segment bar, emoji speed tiers, and plain-English `glitchy ping me` | [docs/ping.md](docs/ping.md) |
 | **commands** | `$help` / `$commands` / `$cmds` link to the command reference and `#glitchy` | [docs/commands.md](docs/commands.md) |
 
 ## 🔧 Configuring plugins
