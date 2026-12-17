@@ -30,8 +30,14 @@ LAST_USED = {}
 PER_USER_LAST = {}
 # Live $in sessions: key is channel.lower(). Stays open for the 20-minute
 # channel cooldown after the countdown finishes (phase 'countdown' then 'lit').
-# value: starter, nicks, cmd, channel, started_at, phase
+# value: starter, nicks, cmd, channel, started_at, phase, holder, regrab_last
+# holder = who currently has the item (starter first; each $in join or grab-back takes it).
+# regrab_last = {nick.lower(): time} anti-spam guard for repeat $in by people already in.
 ACTIVE_SESSIONS = {}
+
+# Seconds a holder's repeat $in ("already in your hands") is silently ignored.
+# Snagging is never blocked by this guard.
+IN_REGRAB_GUARD = 5
 LOCK = threading.Lock()
 
 # Thread management: track active countdown threads
@@ -855,6 +861,8 @@ def _open_session(channel, starter, cmd, now=None):
             'channel': channel,
             'started_at': time.time() if now is None else now,
             'phase': 'countdown',
+            'holder': starter,
+            'regrab_last': {},
         }
 
 
@@ -892,8 +900,14 @@ def _session_is_expired(sess, channel, now):
 def _join_session(channel, nick, now=None):
     """Try to add nick to a live session (countdown or leftover cooldown).
 
-    Returns (status, info) where status is 'ok', 'missing', 'starter', or 'already'.
-    info is {'starter', 'cmd', 'phase'} when a session is (or was) found, else None.
+    Returns (status, info) where status is 'ok', 'missing', 'grab', 'holding',
+    or 'guarded'. 'starter'/'already' are no longer returned; someone already in
+    either grabs the item back ('grab', someone else holds it) or is told they
+    already hold it ('holding'). 'guarded' means the same nick repeated $in
+    within IN_REGRAB_GUARD seconds and should be silently ignored.
+    info is {'starter', 'cmd', 'phase', 'holder', 'from'} when a session is
+    (or was) found, else None. 'from' is who held the item before a grab-back.
+    A first-time join and a grab-back both make that nick the holder.
     Expired sessions are closed. Does not touch LAST_USED or PER_USER_LAST.
     """
     who = str(nick or '').strip()
@@ -907,18 +921,32 @@ def _join_session(channel, nick, now=None):
         if not sess or _session_is_expired(sess, channel, now):
             ACTIVE_SESSIONS.pop(key, None)
             return 'missing', None
+        holder = sess.get('holder') or sess['starter']
         info = {
             'starter': sess['starter'],
             'cmd': sess.get('cmd'),
             'phase': sess.get('phase') or 'countdown',
+            'holder': holder,
+            'from': holder,
         }
-        if low == str(sess.get('starter') or '').lower():
-            return 'starter', info
-        for existing in sess['nicks']:
-            if str(existing).lower() == low:
-                return 'already', info
-        sess['nicks'].append(who)
-        return 'ok', info
+        in_session = low == str(sess.get('starter') or '').lower() or any(
+            str(existing).lower() == low for existing in sess['nicks']
+        )
+        if not in_session:
+            sess['nicks'].append(who)
+            sess['holder'] = who
+            return 'ok', info
+        if str(holder).lower() == low:
+            # Anti-spam only applies to the holder repeating $in; a real snag
+            # is never blocked, so quick back-and-forth snagging still works.
+            guard = sess.setdefault('regrab_last', {})
+            last = guard.get(low)
+            if last is not None and (now - last) < IN_REGRAB_GUARD:
+                return 'guarded', info
+            guard[low] = now
+            return 'holding', info
+        sess['holder'] = who
+        return 'grab', info
 
 
 # Item names for post-countdown $in lines. Aliases collapse to the same object.
@@ -953,6 +981,61 @@ def _late_join_line(nick, starter, cmd):
     if cmd == 'hoss':
         return f"{nick} grabs the hoss from {starter} and joins the session 🐴"
     return f"{nick} grabs the {item} from {starter} and joins the session 🔥"
+
+
+# Grab-back lines for $in by someone already in the session while someone else
+# holds the item. {item} is the session's item; trip commands get trip verbs.
+_GRAB_BACK_TEMPLATES = [
+    "{nick} snatches the {item} back from {holder} and rips it {emoji}",
+    "{nick} yoinks the {item} back out of {holder}'s hands and takes a fat hit {emoji}",
+    "{nick} swipes the {item} back from {holder} and pulls a monster toke {emoji}",
+    "{nick} wrestles the {item} away from {holder} and corners it perfectly {emoji}",
+    "{nick} borrows the {item} back from {holder} and takes a sneaky rip {emoji}",
+    "{nick} grabs the {item} back from {holder}, takes a deep hit and coughs like a lawnmower {emoji}",
+]
+_GRAB_BACK_TRIP_TEMPLATES = [
+    "{nick} snatches the {item} back from {holder} and takes another trip {emoji}",
+    "{nick} yoinks the {item} back out of {holder}'s hands and goes deeper down the rabbit hole {emoji}",
+    "{nick} swipes the {item} back from {holder} and starts seeing fractals again {emoji}",
+    "{nick} wrestles the {item} away from {holder} and melts a little more {emoji}",
+]
+_GRAB_BACK_MUNCHIES_TEMPLATES = [
+    "{nick} snatches the snacks back from {holder} and stuffs their face {emoji}",
+    "{nick} yoinks the snacks back out of {holder}'s hands and demolishes a bag of chips {emoji}",
+    "{nick} raids {holder}'s snack stash again and leaves only crumbs {emoji}",
+]
+_GRAB_BACK_EDIBLE_TEMPLATES = [
+    "{nick} snatches the edible back from {holder} and takes another bite {emoji}",
+    "{nick} yoinks the edible back out of {holder}'s hands and chews it smugly {emoji}",
+    "{nick} swipes the edible back from {holder} and nibbles it like a gremlin {emoji}",
+]
+
+
+def _session_item_phrase(cmd):
+    """(item phrase, emoji, template pool) for a session command, matching _late_join_line."""
+    cmd = str(cmd or '').lower()
+    item = _IN_LATE_ITEMS.get(cmd, 'joint')
+    if cmd in ('acid', 'lsd'):
+        return 'tab', '🌈', _GRAB_BACK_TRIP_TEMPLATES
+    if cmd in ('shrooms', 'mushrooms'):
+        return 'shrooms', '🍄', _GRAB_BACK_TRIP_TEMPLATES
+    if cmd in ('peyote', 'mescaline'):
+        return 'peyote', '🌵', _GRAB_BACK_TRIP_TEMPLATES
+    if cmd == 'trip':
+        return 'pipe', '🌀', _GRAB_BACK_TRIP_TEMPLATES
+    if cmd == 'munchies':
+        return 'snacks', '🍕', _GRAB_BACK_MUNCHIES_TEMPLATES
+    if cmd in ('edible', 'edibles'):
+        return 'edible', '🍪', _GRAB_BACK_EDIBLE_TEMPLATES
+    if cmd == 'hoss':
+        return 'hoss', '🐴', _GRAB_BACK_TEMPLATES
+    return item, '🔥', _GRAB_BACK_TEMPLATES
+
+
+def _grab_back_line(nick, holder, cmd):
+    """One fun channel line for someone already in taking the item back with $in."""
+    item, emoji, pool = _session_item_phrase(cmd)
+    return random.choice(pool).format(nick=nick, holder=holder, item=item, emoji=emoji)
 
 
 def _format_session_nicks(nicks):
@@ -1383,13 +1466,16 @@ def weed_inline(bot, trigger):
 
 
 @module.commands('in')
-@module.example('$in', 'Join the current channel countdown')
+@module.example('$in', 'Join the current channel countdown, or take it back and hit it')
 def in_command(bot, trigger):
-    """Join a live channel countdown started by someone else.
+    """Join a live channel countdown started by someone else, or take it back.
 
     Does not touch the 20-minute channel countdown cooldown or the 30-second
-    per-user gift cooldown. Each nick can join once; the starter is already in.
+    per-user gift cooldown. Each nick joins once; the starter is already in.
     After the countdown finishes, $in stays available until that cooldown ends.
+    Someone already in (starter or joiner) who types $in while someone else
+    holds the item takes it back and hits it; if they already hold it they get
+    a short notice. Repeat $in by the same nick within a few seconds is ignored.
     """
     channel = trigger.sender
     if not str(channel).startswith('#'):
@@ -1400,11 +1486,13 @@ def in_command(bot, trigger):
     if status == 'missing':
         bot.notice("Nothing's lit right now.", trigger.nick)
         return
-    if status == 'starter':
-        bot.notice("You're already in — you lit it.", trigger.nick)
+    if status == 'guarded':
         return
-    if status == 'already':
-        bot.notice("You're already in.", trigger.nick)
+    if status == 'holding':
+        bot.notice("It's already in your hands — pass it with $pass <nick>", trigger.nick)
+        return
+    if status == 'grab':
+        bot.say(_grab_back_line(trigger.nick, info.get('from'), info.get('cmd')), channel)
         return
     if (info or {}).get('phase') == 'lit':
         bot.say(_late_join_line(trigger.nick, info.get('starter'), info.get('cmd')), channel)
@@ -1564,6 +1652,7 @@ def weedhelp_command(bot, trigger):
         formatting.bold("— Other Commands —"),
         "  $pass <nick>        — Take a hit and pass it to someone (pass to bot to get it baked!)",
         "  $in                 — Join a live countdown, or the sesh during the 20min cooldown",
+        "                        Already in? $in takes it back and hits it if someone else has it",
         "  $sober              — Sober the bot up from being high",
         "  $weedhelp           — Show this help message",
         " ",
