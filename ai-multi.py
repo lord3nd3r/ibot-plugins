@@ -16,6 +16,8 @@ import random
 import logging
 import queue
 import json
+import hashlib
+import math
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
 
@@ -86,7 +88,8 @@ class _BoundedTTLCache:
         return len(self._data)
 
 # Tunables / constants
-MAX_SEND_LEN = 440
+MAX_SEND_BYTES = 380
+MAX_SEND_LEN = MAX_SEND_BYTES
 SEND_DELAY = 1.0
 CHANNEL_RATE_LIMIT = 4
 REVIEW_COOLDOWN = 30
@@ -1998,8 +2001,55 @@ def _format_log_line(nick, text):
     return f"{nick}: {t}"
 
 
+def _split_utf8_chunks(text, max_bytes=MAX_SEND_BYTES):
+    """Split text into IRC-safe chunks bounded by UTF-8 byte length.
+
+    Prefers whitespace boundaries so words and URLs stay intact. Only splits
+    inside a single whitespace-delimited token when that token alone exceeds
+    max_bytes, and always splits on character boundaries so UTF-8 codepoints
+    are never cut in half.
+    """
+    max_bytes = max(1, int(max_bytes))
+    tokens = []
+    for w in (text or '').split():
+        if len(w.encode('utf-8')) <= max_bytes:
+            tokens.append(w)
+            continue
+        # Hard-split an oversized token (e.g., huge URL or unspaced CJK/emoji)
+        # strictly on character boundaries within max_bytes.
+        buf = []
+        buf_bytes = 0
+        for ch in w:
+            ch_bytes = len(ch.encode('utf-8'))
+            if buf and buf_bytes + ch_bytes > max_bytes:
+                tokens.append(''.join(buf))
+                buf = [ch]
+                buf_bytes = ch_bytes
+            else:
+                buf.append(ch)
+                buf_bytes += ch_bytes
+        if buf:
+            tokens.append(''.join(buf))
+    if not tokens:
+        return []
+    parts = []
+    part = tokens[0]
+    part_bytes = len(part.encode('utf-8'))
+    for w in tokens[1:]:
+        w_bytes = len(w.encode('utf-8'))
+        if part_bytes + 1 + w_bytes <= max_bytes:
+            part = part + ' ' + w
+            part_bytes += 1 + w_bytes
+        else:
+            parts.append(part)
+            part = w
+            part_bytes = w_bytes
+    parts.append(part)
+    return parts
+
+
 def send(bot, channel, text, *, stop_event=None):
-    max_len = MAX_SEND_LEN
+    max_bytes = min(MAX_SEND_BYTES, MAX_SEND_LEN)
     delay = SEND_DELAY
 
     # If the AI wrote an emote ("ACTION waves", "/me waves", "*action waves*",
@@ -2011,41 +2061,30 @@ def send(bot, channel, text, *, stop_event=None):
     if is_action:
         text = _act_body
 
-    words = []
-    for w in text.split():
-        # Hard-split anything longer than one IRC line (e.g. a huge URL) so it
-        # isn't sent as a single oversized message the server truncates.
-        while len(w) > max_len:
-            words.append(w[:max_len])
-            w = w[max_len:]
-        words.append(w)
-    if not words:
-        return
-    part = words[0]
-    parts = []
-    for w in words[1:]:
-        if len(part) + 1 + len(w) <= max_len:
-            part = part + ' ' + w
-        else:
-            parts.append(part)
-            part = w
-    parts.append(part)
+    parts = _split_utf8_chunks(text, max_bytes=max_bytes)
+    if not parts:
+        return False
+    sent_any = False
+    had_error = False
     for i, p in enumerate(parts):
         if stop_event is not None and stop_event.is_set():
-            return
+            return sent_any and not had_error
         try:
             if is_action:
                 bot.action(p, channel)
             else:
                 bot.say(p, channel)
+            sent_any = True
         except Exception:
+            had_error = True
             _log(bot).exception('Failed sending part to %s', channel)
         if i != len(parts) - 1:
             if stop_event is not None:
                 if stop_event.wait(delay):
-                    return
+                    return sent_any and not had_error
             else:
                 time.sleep(delay)
+    return sent_any and not had_error
 
 def _get_channel_lock(bot, channel):
     with bot.memory['grok_locks_lock']:
@@ -3950,6 +3989,7 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
                 ','.join(f'{r[0]}:{r[1]}' for r in _routes))
         except Exception:
             pass
+        _abort_routes = False
         for _r_kind, _r_model, _r_tries in _routes:
             backoff = 1.0
             for attempt in range(1, _r_tries + 1):
@@ -3958,6 +3998,7 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
                 if time.time() >= _deadline and not target_channel:
                     break
                 _retry_after = None
+                _non_retryable_client_err = False
                 try:
                     reply, citations = _call_route(_r_kind, _r_model, messages, _timeout)
                     if _cancelled():
@@ -3971,7 +4012,10 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
                 except requests.exceptions.HTTPError as e:
                     _status = e.response.status_code if e.response is not None else None
                     _last_err = ('http', _status)
-                    _retryable = _status == 429 or (_status is not None and _status >= 500)
+                    _retryable = _status in (408, 429) or (_status is not None and _status >= 500)
+                    _non_retryable_client_err = (
+                        _status is not None and 400 <= _status < 500 and _status not in (408, 429)
+                    )
                     _retry_after = _retry_after_seconds(e.response)
                     try:
                         _log(bot).warning('AI API HTTP %s on %s/%s (try %d): %s', _status, _r_kind, _r_model,
@@ -3985,7 +4029,10 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
                 if _cancelled():
                     return
                 if not _retryable:
-                    break   # 400/401/403 won't fix itself; try the next route
+                    if _non_retryable_client_err:
+                        # Non-transient client/auth error (400/401/403/404): do not fall back to another provider.
+                        _abort_routes = True
+                    break
                 if attempt < _r_tries:
                     _sleep = min(RATE_LIMIT_BACKOFF_MAX, max(_retry_after or 0, backoff + random.random() * 0.5))
                     if not target_channel:
@@ -3996,7 +4043,7 @@ def _api_worker(*, bot, trigger, messages, review_mode, is_pm, bot_nick, chan_lo
                     else:
                         time.sleep(_sleep)
                     backoff *= 2
-            if _used_route:
+            if _used_route or _abort_routes:
                 break
 
         if not _used_route:
@@ -4347,6 +4394,18 @@ def _db_clear_user(bot, nick, *, everything=False):
         _log(bot).exception('Failed to clear grok DB for %s', nick)
         return False
 
+
+def _db_clear_channel_history(bot, channel):
+    """Clear saved per-user conversation turns for a specific channel."""
+    try:
+        with _DBContext(bot) as conn:
+            c = conn.cursor()
+            c.execute('DELETE FROM grok_user_history WHERE lower(source) = ?', (str(channel).lower(),))
+        return True
+    except Exception:
+        _log(bot).exception('Failed to clear grok channel history for %s', channel)
+        return False
+
 # ==================== USER PROFILE FUNCTIONS ====================
 
 def _db_get_user_profile(bot, nick):
@@ -4419,31 +4478,35 @@ def _db_update_profile_field(bot, nick, field, value, updated_by):
         _log(bot).exception('Failed to update profile field for %s', nick)
         return False
 
+def _db_add_profile_fact_conn(conn, nick, fact, updated_by):
+    """Add a fact to user's profile on an existing SQLite connection (raises on error)."""
+    c = conn.cursor()
+    c.execute('SELECT facts FROM grok_user_profiles WHERE nick = ?', (nick.lower(),))
+    row = c.fetchone()
+    now_ts = _utcnow_iso()
+
+    if row:
+        facts = json.loads(row[0]) if row[0] else []
+        if fact not in facts:
+            facts.append(fact)
+            facts = _bounded_facts(facts)
+            c.execute(
+                'UPDATE grok_user_profiles SET facts = ?, last_updated = ?, updated_by = ? WHERE nick = ?',
+                (json.dumps(facts), now_ts, updated_by.lower(), nick.lower())
+            )
+    else:
+        c.execute(
+            'INSERT INTO grok_user_profiles (nick, facts, last_updated, updated_by) VALUES (?, ?, ?, ?)',
+            (nick.lower(), json.dumps([fact]), now_ts, updated_by.lower())
+        )
+    return True
+
+
 def _db_add_profile_fact(bot, nick, fact, updated_by):
     """Add a fact to user's profile. Returns True if successful."""
     try:
         with _DBContext(bot) as conn:
-            c = conn.cursor()
-            c.execute('SELECT facts FROM grok_user_profiles WHERE nick = ?', (nick.lower(),))
-            row = c.fetchone()
-            now_ts = _utcnow_iso()
-            
-            if row:
-                facts = json.loads(row[0]) if row[0] else []
-                if fact not in facts:
-                    facts.append(fact)
-                    facts = _bounded_facts(facts)
-                    c.execute(
-                        'UPDATE grok_user_profiles SET facts = ?, last_updated = ?, updated_by = ? WHERE nick = ?',
-                        (json.dumps(facts), now_ts, updated_by.lower(), nick.lower())
-                    )
-            else:
-                # Create new profile with this fact
-                c.execute(
-                    'INSERT INTO grok_user_profiles (nick, facts, last_updated, updated_by) VALUES (?, ?, ?, ?)',
-                    (nick.lower(), json.dumps([fact]), now_ts, updated_by.lower())
-                )
-            return True
+            return bool(_db_add_profile_fact_conn(conn, nick, fact, updated_by))
     except Exception:
         _log(bot).exception('Failed to add fact for %s', nick)
         return False
@@ -5042,9 +5105,26 @@ def _format_profile_for_context(nick, profile, include_facts=True, query=None):
 
 # ==================== PROFILE SUGGESTION FUNCTIONS ====================
 
+def _validate_fact_confidence(confidence):
+    """Return float in [0.0, 1.0] if confidence is a valid finite numeric score, else None."""
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        return None
+    val = float(confidence)
+    if not math.isfinite(val) or val < 0.0 or val > 1.0:
+        return None
+    return val
+
+
 def _db_add_fact_suggestion(bot, nick, fact, confidence, context):
     """Store a suggested fact for later review. Confidence is 0.0-1.0."""
-    auto_approve = False
+    if not isinstance(fact, str) or not fact.strip():
+        _log(bot).warning('Rejecting empty/non-string fact suggestion for %s', nick)
+        return False
+    fact = fact.strip()
+    conf = _validate_fact_confidence(confidence)
+    if conf is None:
+        _log(bot).warning('Rejecting invalid confidence %r for fact suggestion (%s)', confidence, nick)
+        return False
     try:
         with _DBContext(bot) as conn:
             c = conn.cursor()
@@ -5056,26 +5136,23 @@ def _db_add_fact_suggestion(bot, nick, fact, confidence, context):
             )
             if c.fetchone():
                 return False  # Already suggested
-            
+
             now_ts = _utcnow_iso()
             c.execute(
                 'INSERT INTO grok_profile_suggestions (nick, fact, confidence, source_context, suggested_ts) '
                 'VALUES (?, ?, ?, ?, ?)',
-                (nick.lower(), fact, confidence, context, now_ts)
+                (nick.lower(), fact, conf, context, now_ts)
             )
-            
-            # Mark as approved in suggestions table, but defer the profile write
-            # until AFTER this connection closes to avoid a nested-connection deadlock.
-            if confidence >= 0.9:
+
+            # Auto-approve and persist profile fact atomically in the same transaction.
+            if conf >= 0.9:
                 suggestion_id = c.lastrowid
                 c.execute(
                     'UPDATE grok_profile_suggestions SET reviewed = 1, approved = 1 WHERE id = ?',
                     (suggestion_id,)
                 )
-                auto_approve = True
-        # Outer connection is now committed and closed — safe to open a new one.
-        if auto_approve:
-            _db_add_profile_fact(bot, nick, fact, 'auto-learned')
+                if not _db_add_profile_fact_conn(conn, nick, fact, 'auto-learned'):
+                    raise RuntimeError('Failed to persist auto-approved profile fact')
         return True
     except Exception:
         _log(bot).exception('Failed to add fact suggestion for %s', nick)
@@ -5108,12 +5185,7 @@ def _db_get_pending_suggestions(bot, limit=20):
         return []
 
 def _db_approve_suggestion(bot, suggestion_id, approver):
-    """Approve a fact suggestion and add it to the user's profile.
-    
-    The profile write is deferred until after the suggestion connection closes
-    to avoid a nested-connection deadlock with SQLite.
-    """
-    nick = fact = None
+    """Approve a fact suggestion and add it to the user's profile atomically."""
     try:
         with _DBContext(bot) as conn:
             c = conn.cursor()
@@ -5124,19 +5196,19 @@ def _db_approve_suggestion(bot, suggestion_id, approver):
             row = c.fetchone()
             if not row:
                 return False
-            
+
             nick, fact = row
             c.execute(
                 'UPDATE grok_profile_suggestions SET reviewed = 1, approved = 1 WHERE id = ?',
                 (suggestion_id,)
             )
+            if nick and fact:
+                if not _db_add_profile_fact_conn(conn, nick, fact, approver):
+                    raise RuntimeError('Failed to persist approved profile fact')
+        return True
     except Exception:
         _log(bot).exception('Failed to approve suggestion %s', suggestion_id)
         return False
-    # Connection is now closed — safe to open a new one for the profile write
-    if nick and fact:
-        _db_add_profile_fact(bot, nick, fact, approver)
-    return True
 
 def _db_reject_suggestion(bot, suggestion_id):
     """Reject a fact suggestion."""
@@ -5151,6 +5223,24 @@ def _db_reject_suggestion(bot, suggestion_id):
     except Exception:
         _log(bot).exception('Failed to reject suggestion %s', suggestion_id)
         return False
+
+def _select_fact_learning_candidates(channel_log, own_nicks, window=100, excerpt_size=30, min_messages=5):
+    """Return active nicks with >= min_messages in window AND >= 1 message in the excerpt."""
+    recent = list(channel_log or ())[-window:]
+    if not recent:
+        return []
+    own_lower = {str(n).lower() for n in (own_nicks or ())}
+    excerpt_nicks = {str(n).lower() for n, _, _ in recent[-excerpt_size:]}
+    nick_counts = {}
+    for n, _, _ in recent:
+        nl = str(n).lower()
+        if nl not in own_lower:
+            nick_counts[n] = nick_counts.get(n, 0) + 1
+    return [
+        n for n, count in nick_counts.items()
+        if count >= min_messages and str(n).lower() in excerpt_nicks
+    ]
+
 
 def _extract_facts_from_conversation(bot, channel_log, user_nick):
     """Use AI to extract facts about a user from recent conversation. Returns list of (fact, confidence) tuples."""
@@ -5226,7 +5316,19 @@ Rules:
                 _log(bot).debug('Found JSON: %s', json_str[:300])
                 try:
                     facts_data = json.loads(json_str)
-                    extracted = [(f['fact'], f['confidence']) for f in facts_data if isinstance(f, dict) and 'fact' in f and 'confidence' in f]
+                    extracted = []
+                    if isinstance(facts_data, list):
+                        for f in facts_data:
+                            if not isinstance(f, dict) or 'fact' not in f or 'confidence' not in f:
+                                continue
+                            raw_fact = f.get('fact')
+                            if not isinstance(raw_fact, str) or not raw_fact.strip():
+                                continue
+                            conf = _validate_fact_confidence(f.get('confidence'))
+                            if conf is None:
+                                _log(bot).debug('Skipping malformed fact confidence %r for %s', f.get('confidence'), user_nick)
+                                continue
+                            extracted.append((raw_fact.strip(), conf))
                     _log(bot).info('Extracted %d facts for %s: %s', len(extracted), user_nick, extracted)
                     return extracted
                 except json.JSONDecodeError as e:
@@ -5544,6 +5646,17 @@ def _db_mark_reminder_done(bot, reminder_id):
         return False
 
 
+def _db_mark_reminder_failed(bot, reminder_id):
+    try:
+        with _DBContext(bot) as conn:
+            c = conn.cursor()
+            c.execute("UPDATE grok_reminders SET status = 'failed' WHERE id = ?", (reminder_id,))
+            return True
+    except Exception:
+        _log(bot).exception('Failed to mark reminder %s as failed', reminder_id)
+        return False
+
+
 def _db_list_user_reminders(bot, nick):
     try:
         with _DBContext(bot) as conn:
@@ -5691,37 +5804,74 @@ def _reminder_display_nick(bot, nick, channel, nick_display=None):
     return nick
 
 
+REMINDER_MAX_ATTEMPTS = 5
+
+
+def _deliver_due_reminders(bot, stop_event=None, retry_state=None, max_attempts=REMINDER_MAX_ATTEMPTS):
+    """Deliver currently due reminders, marking each completed only after delivery succeeds."""
+    if retry_state is None:
+        retry_state = bot.memory.setdefault('grok_reminder_retries', {})
+    due = _db_get_due_reminders(bot)
+    now = time.time()
+    sent_index = 0
+    for rem in due:
+        if stop_event is not None and stop_event.is_set():
+            break
+        rem_id = rem['id']
+        st = retry_state.get(rem_id)
+        if st and st.get('next_try', 0) > now:
+            continue
+        if sent_index:
+            if stop_event is not None:
+                if stop_event.wait(REMINDER_DELIVER_GAP):
+                    break
+            else:
+                time.sleep(REMINDER_DELIVER_GAP)
+        sent_index += 1
+        nick = rem['nick']
+        channel = rem['channel']
+        msg = rem['message']
+        shown_nick = _reminder_display_nick(bot, nick, channel, rem.get('nick_display'))
+
+        delivered = False
+        try:
+            if channel.startswith('#'):
+                delivered = bool(send(bot, channel, f"{shown_nick}: ⏰ Reminder: {msg}", stop_event=stop_event))
+            else:
+                bot.say(f"⏰ Reminder: {msg}", nick)
+                delivered = True
+        except Exception:
+            _log(bot).exception('Failed to deliver reminder %s to %s', rem_id, nick)
+            delivered = False
+
+        if delivered:
+            _db_mark_reminder_done(bot, rem_id)
+            retry_state.pop(rem_id, None)
+        elif stop_event is not None and stop_event.is_set():
+            # Interrupted by shutdown; leave pending without penalizing retry count.
+            break
+        else:
+            attempts = (st['attempts'] if st else 0) + 1
+            if attempts >= max_attempts:
+                _log(bot).error('Giving up on reminder %s to %s after %d failed delivery attempts',
+                                rem_id, nick, attempts)
+                _db_mark_reminder_failed(bot, rem_id)
+                retry_state.pop(rem_id, None)
+            else:
+                backoff = min(300, 10 * (2 ** (attempts - 1)))
+                retry_state[rem_id] = {'attempts': attempts, 'next_try': time.time() + backoff}
+
+
 def _reminders_worker_loop(bot, stop_event):
     """Background worker loop checking and delivering due reminders."""
     _log(bot).info('Grok reminders worker started')
+    retry_state = bot.memory.setdefault('grok_reminder_retries', {})
     while not stop_event.is_set():
         try:
-            due = _db_get_due_reminders(bot)
-            for i, rem in enumerate(due):
-                if stop_event.is_set():
-                    break
-                if i:
-                    time.sleep(REMINDER_DELIVER_GAP)
-                rem_id = rem['id']
-                nick = rem['nick']
-                channel = rem['channel']
-                msg = rem['message']
-                shown_nick = _reminder_display_nick(bot, nick, channel, rem.get('nick_display'))
-                
-                # Mark done in DB first to prevent duplicate sends
-                _db_mark_reminder_done(bot, rem_id)
-                
-                # Deliver reminder
-                try:
-                    if channel.startswith('#'):
-                        send(bot, channel, f"{shown_nick}: ⏰ Reminder: {msg}")
-                    else:
-                        bot.say(f"⏰ Reminder: {msg}", nick)
-                except Exception:
-                    _log(bot).exception('Failed to deliver reminder %s to %s', rem_id, nick)
+            _deliver_due_reminders(bot, stop_event=stop_event, retry_state=retry_state)
         except Exception:
             _log(bot).exception('Error in reminders worker loop')
-        
+
         # Sleep for 5 seconds between checks
         for _ in range(50):
             if stop_event.is_set():
@@ -6937,7 +7087,7 @@ def _load_openai_fallback(bot):
                 'source': 'ai_multi.openai_api_key'}
     key = _raw('chat', 'api_key')
     if key and key.startswith('sk-'):
-        return {'key': key, 'model': _raw('chat', 'model') or 'gpt-4o-mini',
+        return {'key': key, 'model': _raw('ai_multi', 'openai_model') or _raw('chat', 'model') or 'gpt-4o-mini',
                 'base': 'https://api.openai.com/v1', 'source': 'chat.api_key'}
     return None
 
@@ -9112,7 +9262,10 @@ def handle(bot, trigger, _intent_decided=False):
     # A model-intent follow-up calls back in with _intent_decided and must not
     # be dropped as a duplicate of the line that started it.
     if not _intent_decided:
-        _dedup_key = f'{trigger.nick}:{trigger.sender}:{trigger.group(0)[:40]}'
+        _raw_dedup_msg = trigger.group(0) or ''
+        _norm_dedup_msg = ' '.join(_raw_dedup_msg.split())
+        _dedup_digest = hashlib.sha256(_norm_dedup_msg.encode('utf-8', 'replace')).hexdigest()
+        _dedup_key = f'{trigger.nick}:{trigger.sender}:{_dedup_digest}'
         _now = time.monotonic()
         _dedup_cache = bot.memory.get('grok_dedup_cache')
         if _dedup_cache is not None:
@@ -9195,14 +9348,10 @@ def handle(bot, trigger, _intent_decided=False):
                 if _learn_count >= 100:
                     _learn_counters[_cl_key] = 0
                     
-                    # Find active users (who have spoken at least 5 times in recent history)
-                    nick_counts = {}
+                    # Find active users who spoke >= 5 times in the last 100 lines AND
+                    # appear at least once in the 30-line excerpt sent to extraction.
                     _cl_dq = bot.memory.get('grok_channel_log', {}).get(_cl_key)
-                    for n, _, _ in list(_cl_dq or ())[-100:]:
-                        if n.lower() not in own_nicks:
-                            nick_counts[n] = nick_counts.get(n, 0) + 1
-                    
-                    active_users = [n for n, count in nick_counts.items() if count >= 5]
+                    active_users = _select_fact_learning_candidates(_cl_dq, own_nicks)
                     if active_users:
                         target_user = random.choice(active_users)
                         _snapshot = list(_cl_dq)
@@ -10816,6 +10965,12 @@ def grokreset(bot, trigger):
                 except Exception:
                     pass
                 return
+        if not _db_clear_channel_history(bot, target_chan):
+            try:
+                bot.say(f'Could not reset Grok history for {target_chan}; please try again later.', trigger.sender)
+            except Exception:
+                pass
+            return
         keys = list(bot.memory.get('grok_history', {}).keys())
         for k in keys:
             try:
@@ -11901,21 +12056,27 @@ def test_api(bot, trigger):
 
 @plugin.command('showextract')
 def show_last_extraction(bot, trigger):
-    """Show the last fact extraction API response. Admin only."""
+    """Show the last fact extraction API response. Admin only, and only in a PM."""
     if not _is_admin(bot, trigger):
         return
-    
+    if not _is_pm(trigger):
+        try:
+            bot.say("Ask $showextract in a private message.", trigger.nick)
+        except Exception:
+            pass
+        return
+
     response = bot.memory.get('_last_fact_extraction_response')
     if not response:
-        bot.say("No extraction has been run yet.")
+        bot.say("No extraction has been run yet.", trigger.nick)
         return
-    
+
     # Split into chunks if needed
     if len(response) <= 400:
-        bot.say(f"Last extraction: {response}")
+        bot.say(f"Last extraction: {response}", trigger.nick)
     else:
-        bot.say(f"Last extraction (first 400 chars): {response[:400]}")
-        bot.say(f"... (total {len(response)} chars)")
+        bot.say(f"Last extraction (first 400 chars): {response[:400]}", trigger.nick)
+        bot.say(f"... (total {len(response)} chars)", trigger.nick)
 
 
 # ==================== END USER PROFILE COMMANDS ====================

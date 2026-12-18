@@ -461,8 +461,7 @@ def test_personality_command_rejects_bare_be(ai):
 
 # --- duplicate dispatch and reset persistence --------------------------------
 
-@pytest.fixture
-def stateful_ai_bot(ai, tmp_path):
+def make_bot(ai, tmp_path):
     bot = _Bot()
     bot.nick = 'glitchy'
     bot.channels = {}
@@ -489,6 +488,11 @@ def stateful_ai_bot(ai, tmp_path):
     bot.say = lambda text, target: bot.replies.append(text)
     ai._init_db(bot)
     return bot
+
+
+@pytest.fixture
+def stateful_ai_bot(ai, tmp_path):
+    return make_bot(ai, tmp_path)
 
 
 class _MessageTrigger:
@@ -1644,8 +1648,7 @@ def test_next_clock_time_rolls_to_tomorrow(ai):
 
 
 def _remind_bot(ai, tmp_path):
-    import test_ai_multi as _t
-    bot = _t.stateful_ai_bot(ai, tmp_path)
+    bot = make_bot(ai, tmp_path)
     bot.notices = []
     bot.notice = lambda text, dest=None: bot.notices.append(text)
     return bot
@@ -1696,8 +1699,7 @@ class _NLRemindLine:
 
 
 def _nlr_bot(ai, tmp_path, tz='America/Chicago'):
-    import test_ai_multi as _t
-    bot = _t.stateful_ai_bot(ai, tmp_path)
+    bot = make_bot(ai, tmp_path)
     bot.notices = []
     bot.notice = lambda text, dest=None: bot.notices.append(text)
     if tz:
@@ -2337,7 +2339,7 @@ def test_nl_fire_ignores_chat_and_questions(ai, line):
 
 
 def test_nl_fire_try_runs_fire_command(ai, tmp_path, monkeypatch):
-    bot = stateful_ai_bot(ai, tmp_path)
+    bot = make_bot(ai, tmp_path)
     bot.config.ai_multi.nl_actions = 'on'
     calls = []
 
@@ -2360,8 +2362,415 @@ def test_nl_fire_try_runs_fire_command(ai, tmp_path, monkeypatch):
 
 
 def test_nl_fire_try_respects_nl_actions_off(ai, tmp_path, monkeypatch):
-    bot = stateful_ai_bot(ai, tmp_path)
+    bot = make_bot(ai, tmp_path)
     bot.config.ai_multi.nl_actions = 'off'
     monkeypatch.setattr(ai, '_nl_execute', lambda *a, **k: 'fire')
     trig = _NLRemindLine('glitchy fire everything at Bob')
     assert ai._nl_fire_try(bot, trig, 'glitchy fire everything at Bob', False) is False
+
+
+# --- Astra review bugfix regressions (B09, B06, B05, B14, B03, B07, B08, B10) ---
+
+def test_b09_split_utf8_chunks_and_send_byte_budget(ai, stateful_ai_bot, monkeypatch):
+    bot = stateful_ai_bot
+    monkeypatch.setattr(ai, 'SEND_DELAY', 0)
+
+    # ASCII lengths around ibot's 400-byte limit
+    for length in (399, 400, 401, 430, 440):
+        words = []
+        while len(' '.join(words)) < length:
+            words.append('word' + str(len(words)))
+        text = ' '.join(words)[:length].strip()
+        chunks = ai._split_utf8_chunks(text)
+        assert chunks
+        assert all(len(c.encode('utf-8')) <= ai.MAX_SEND_BYTES for c in chunks)
+        assert ' '.join(chunks) == ' '.join(text.split())
+
+    # Multi-byte emoji and CJK strings: never split mid-codepoint, every chunk <= budget
+    emoji_text = '🔥🚀✨ ' * 40  # ~480+ UTF-8 bytes
+    e_chunks = ai._split_utf8_chunks(emoji_text)
+    assert len(e_chunks) >= 2
+    assert all(len(c.encode('utf-8')) <= ai.MAX_SEND_BYTES for c in e_chunks)
+    assert ' '.join(e_chunks) == ' '.join(emoji_text.split())
+
+    cjk_unspaced = '漢' * 200  # 600 UTF-8 bytes, no spaces
+    c_chunks = ai._split_utf8_chunks(cjk_unspaced)
+    assert len(c_chunks) >= 2
+    assert all(len(c.encode('utf-8')) <= ai.MAX_SEND_BYTES for c in c_chunks)
+    assert ''.join(c_chunks) == cjk_unspaced
+
+    # Long URL: stays intact when <= budget, and no spaces inserted inside URL if > budget
+    short_url = 'https://example.com/' + 'a' * 120
+    u_text = ('hello ' * 50) + short_url + ' done'
+    u_chunks = ai._split_utf8_chunks(u_text)
+    assert any(short_url in c for c in u_chunks)
+    assert all(len(c.encode('utf-8')) <= ai.MAX_SEND_BYTES for c in u_chunks)
+
+    # send() return value: True on success, False on transport error
+    sent = []
+    bot.say = lambda msg, dest=None: sent.append((msg, dest))
+    assert ai.send(bot, '#chat', 'hello world') is True
+    assert sent == [('hello world', '#chat')]
+
+    def boom(msg, dest=None):
+        raise OSError('socket closed')
+
+    bot.say = boom
+    assert ai.send(bot, '#chat', 'hello world') is False
+
+
+def test_b09_send_with_real_sopel_wrapper_no_truncation(ai, monkeypatch):
+    import sys
+    import os
+    ibot_root = os.environ.get('IBOT_ROOT', os.path.expanduser('~/ibot'))
+    if os.path.isdir(ibot_root) and ibot_root not in sys.path:
+        sys.path.insert(0, ibot_root)
+    from ibot.sopel_shim.bot import SopelWrapper
+
+    monkeypatch.setattr(ai, 'SEND_DELAY', 0)
+    delivered = []
+
+    class _CoreBot:
+        nick = 'glitchy'
+        def send_privmsg_chunk(self, dest, chunk):
+            delivered.append((dest, chunk))
+        def send_privmsg(self, dest, chunk):
+            delivered.append((dest, chunk))
+
+    trig = SimpleNamespace(sender='#chat', nick='End3r')
+    wrapper = SopelWrapper(_CoreBot(), trig)
+
+    # 430-byte ASCII message would previously be silently truncated to 400 bytes by say()
+    ascii_msg = ' '.join(f'tok{i:03d}' for i in range(62))  # > 430 bytes
+    assert len(ascii_msg.encode('utf-8')) > 420
+    assert ai.send(wrapper, '#chat', ascii_msg) is True
+    assert len(delivered) >= 2
+    assert all(len(chunk.encode('utf-8')) <= 400 for _, chunk in delivered)
+    assert ' '.join(chunk for _, chunk in delivered) == ascii_msg
+
+    # Multi-byte emoji message (> 420 UTF-8 bytes) delivered without loss
+    delivered.clear()
+    emoji_msg = ' '.join(['🚀🔥'] * 50)
+    assert len(emoji_msg.encode('utf-8')) > 420
+    assert ai.send(wrapper, '#chat', emoji_msg) is True
+    assert len(delivered) >= 2
+    assert all(len(chunk.encode('utf-8')) <= 400 for _, chunk in delivered)
+    assert ' '.join(chunk for _, chunk in delivered) == emoji_msg
+
+
+def test_b06_grokreset_channel_clears_sqlite_and_preserves_other_data(ai, stateful_ai_bot, monkeypatch):
+    bot = stateful_ai_bot
+    bot.config.core.owner = 'End3r'
+    bot.memory['grok_channel_log'] = {}
+
+    # Seed SQLite history in #chan1, #chan2, and PM, plus channel log & profile
+    ai._db_add_turn(bot, 'Alice', 'user', 'chan1 turn 1', '#chan1')
+    ai._db_add_turn(bot, 'Alice', 'assistant', 'chan1 reply 1', '#chan1')
+    ai._db_add_turn(bot, 'Bob', 'user', 'chan1 bob turn', '#chan1')
+    ai._db_add_turn(bot, 'Alice', 'user', 'chan2 turn 1', '#chan2')
+    ai._db_add_turn(bot, 'Alice', 'user', 'pm turn 1', 'Alice')
+    ai._append_channel_log(bot, '#chan1', 'Alice', 'scrollback line')
+    ai._db_add_profile_fact(bot, 'Alice', 'likes python', 'End3r')
+
+    bot.memory['grok_history'][('#chan1', 'alice')] = [('user', 'chan1 turn 1')]
+    bot.memory['grok_history'][('#chan2', 'alice')] = [('user', 'chan2 turn 1')]
+
+    trig = _MessageTrigger(text='$grokreset channel', sender='#chan1', arg='channel')
+    trig.nick = 'End3r'
+    trig.admin = True
+    ai.grokreset(bot, trig)
+
+    assert any('reset for #chan1' in r for r in bot.replies)
+    # Next request immediately sees empty DB history for #chan1 (no reload needed)
+    assert ai._db_get_recent(bot, 'Alice', '#chan1') == []
+    assert ai._db_get_recent(bot, 'Bob', '#chan1') == []
+    assert ('#chan1', 'alice') not in bot.memory['grok_history']
+
+    # Other channel, PM, channel scrollback, and profile remain untouched
+    assert len(ai._db_get_recent(bot, 'Alice', '#chan2')) == 1
+    assert len(ai._db_get_recent(bot, 'Alice', 'Alice')) == 1
+    assert ('#chan2', 'alice') in bot.memory['grok_history']
+    assert ai._db_get_user_profile(bot, 'Alice')['facts'] == ['likes python']
+    assert '#chan1' in bot.memory['grok_channel_log']
+    assert len(bot.memory['grok_channel_log']['#chan1']) == 1
+
+    # DB error reports failure instead of claiming reset
+    bot.replies.clear()
+    monkeypatch.setattr(ai, '_db_clear_channel_history', lambda _b, _c: False)
+    ai.grokreset(bot, trig)
+    assert any('Could not reset' in r for r in bot.replies)
+    assert not any('Grok history reset' in r for r in bot.replies)
+
+
+def test_b05_showextract_is_pm_only(ai, stateful_ai_bot):
+    bot = stateful_ai_bot
+    bot.config.core.owner = 'End3r'
+    bot.memory['_last_fact_extraction_response'] = '[{"fact": "secret", "confidence": 0.9}]'
+    sent = []
+    bot.say = lambda text, dest=None: sent.append((dest, text))
+
+    # Invoked in a channel: must NOT leak extraction to channel
+    chan_trig = _MessageTrigger(text='$showextract', sender='#Cyberspace', arg='')
+    chan_trig.nick = 'End3r'
+    chan_trig.admin = True
+    ai.show_last_extraction(bot, chan_trig)
+
+    assert all(dest != '#Cyberspace' for dest, _ in sent)
+    assert all('secret' not in text for _, text in sent)
+    assert sent == [('End3r', 'Ask $showextract in a private message.')]
+
+    # Invoked in PM: sends extraction to admin
+    sent.clear()
+    pm_trig = _MessageTrigger(text='$showextract', sender='End3r', arg='')
+    pm_trig.nick = 'End3r'
+    pm_trig.admin = True
+    ai.show_last_extraction(bot, pm_trig)
+    assert len(sent) == 1
+    assert sent[0][0] == 'End3r'
+    assert 'secret' in sent[0][1]
+
+
+def test_b14_handle_dedup_compares_full_message(ai, stateful_ai_bot, monkeypatch):
+    bot = stateful_ai_bot
+    prefix = 'glitchy tell me the exact difference between '  # 45 chars > 40
+    msg1 = prefix + 'apples and oranges'
+    msg2 = prefix + 'cats and dogs'
+
+    seen_texts = []
+    orig_is_pm = ai._is_pm
+
+    def record_past_dedup(trig):
+        seen_texts.append(trig.group(0))
+        return orig_is_pm(trig)
+
+    monkeypatch.setattr(ai, '_is_pm', record_past_dedup)
+    # Force early return after _is_pm by marking nick ignored
+    bot.config.ai_multi.ignored_nicks = ['Alice']
+
+    ai.handle(bot, _MessageTrigger(text=msg1, sender='#chat'))
+    ai.handle(bot, _MessageTrigger(text=msg2, sender='#chat'))
+    # Exact repeat of msg1 within 5s must still be suppressed
+    ai.handle(bot, _MessageTrigger(text=msg1, sender='#chat'))
+
+    assert seen_texts == [msg1, msg2]
+
+
+def test_b03_fallback_routes_only_on_transient_errors(ai, stateful_ai_bot, monkeypatch):
+    import requests as _req
+    bot = stateful_ai_bot
+    bot.config.ai_multi.chat_backend = 'grok'
+    bot.config.ai_multi.search_backend = 'grok'
+    bot.config.ai_multi.model = 'grok-primary'
+    bot.config.ai_multi.fallback_model = ''
+    bot.config.ai_multi.temperature = 0.7
+    bot.config.ai_multi.max_tokens = 200
+    bot.memory['grok_fallback_openai'] = {
+        'key': 'sk-test',
+        'model': 'gpt-4o-mini',
+        'base': 'https://api.openai.com/v1',
+        'source': 'ai_multi.openai_api_key',
+    }
+    bot.memory['grok_api_failures'] = {}
+    bot.memory['grok_active_requests'] = {}
+    bot.memory['grok_active_requests_lock'] = threading.Lock()
+    bot.memory['grok_channel_log'] = {}
+    monkeypatch.setattr(ai, 'SEND_DELAY', 0)
+    monkeypatch.setattr(ai, 'RATE_LIMIT_BACKOFF_MAX', 0.01)
+
+    def _run_one(primary_exc):
+        calls = []
+        sent = []
+        bot.say = lambda text, dest=None: sent.append((dest, text))
+
+        def fake_responses(*a, **k):
+            calls.append('primary')
+            raise primary_exc
+
+        def fake_openai(*a, **k):
+            calls.append('openai_fallback')
+            return 'fallback ok', []
+
+        monkeypatch.setattr(ai, '_call_responses_api', fake_responses)
+        monkeypatch.setattr(ai, '_call_chat_completions_api', fake_openai)
+
+        stop = threading.Event()
+        bot.memory['grok_worker_stop'] = stop
+        monkeypatch.setattr(ai, 'API_TASK_QUEUE', ai.queue.Queue())
+        monkeypatch.setattr(ai, '_ORDER_STATE', {})
+        monkeypatch.setattr(ai, '_PENDING', {})
+        monkeypatch.setattr(ai, '_REQ_SEQ', {})
+        monkeypatch.setattr(ai.random, 'uniform', lambda *args: 0)
+
+        trig = _MessageTrigger(text='glitchy hi', sender='#chat')
+        task = {
+            'bot': bot, 'trigger': trig,
+            'messages': [{'role': 'user', 'content': 'hi'}],
+            'review_mode': False, 'is_pm': False, 'bot_nick': bot.nick,
+            'chan_lock': threading.Lock(),
+        }
+        ai._enqueue_ai_task(task, '#chat', 'Alice')
+        ai.API_TASK_QUEUE.put(None)
+        ai._api_worker_loop(stop)
+        return calls, sent
+
+    def _http_err(status):
+        resp = SimpleNamespace(status_code=status, text='err', headers={})
+        return _req.exceptions.HTTPError(f'HTTP {status}', response=resp)
+
+    # Non-retryable client/auth errors must NOT call fallback
+    for code in (400, 401, 403):
+        calls, _ = _run_one(_http_err(code))
+        assert calls == ['primary'], f'HTTP {code} should not fall back, got {calls}'
+
+    # Transient errors MUST call fallback
+    for exc in (_http_err(429), _http_err(500), _http_err(503), _req.exceptions.Timeout('timed out')):
+        calls, sent = _run_one(exc)
+        assert 'openai_fallback' in calls, f'{exc!r} should fall back, got {calls}'
+        assert any('fallback ok' in txt for _, txt in sent)
+
+
+def test_b03_load_openai_fallback_respects_ai_multi_openai_model(ai, stateful_ai_bot):
+    bot = stateful_ai_bot
+    vals = {
+        ('chat', 'api_key'): 'sk-from-chat',
+        ('chat', 'model'): 'gpt-4o-mini',
+        ('ai_multi', 'openai_model'): 'gpt-4.1-mini',
+    }
+    class _Parser:
+        def get(self, section, key):
+            return vals.get((section, key))
+    bot.config.parser = _Parser()
+    fb = ai._load_openai_fallback(bot)
+    assert fb is not None
+    assert fb['model'] == 'gpt-4.1-mini'
+
+
+def test_b07_reminders_not_marked_completed_on_delivery_failure(ai, stateful_ai_bot, monkeypatch):
+    import sqlite3
+    bot = stateful_ai_bot
+    monkeypatch.setattr(ai, 'REMINDER_DELIVER_GAP', 0)
+    monkeypatch.setattr(ai, 'SEND_DELAY', 0)
+
+    past = time.time() - 60
+    pm_id = ai._db_add_reminder(bot, 'Alice', 'Alice', 'pm reminder', past, nick_display='Alice')
+    ch_id = ai._db_add_reminder(bot, 'Alice', '#chat', 'chan reminder', past, nick_display='Alice')
+
+    def _status(rid):
+        with sqlite3.connect(bot.memory['grok_db_path']) as conn:
+            return conn.execute('SELECT status FROM grok_reminders WHERE id = ?', (rid,)).fetchone()[0]
+
+    # Simulate transport failure for both PM and channel
+    def fail_say(text, dest=None):
+        raise OSError('network down')
+
+    bot.say = fail_say
+    retry_state = {}
+    ai._deliver_due_reminders(bot, retry_state=retry_state)
+    assert _status(pm_id) == 'pending'
+    assert _status(ch_id) == 'pending'
+    assert pm_id in retry_state and ch_id in retry_state
+
+    # Now restore transport and expire backoff: both deliver and become completed
+    delivered = []
+    bot.say = lambda text, dest=None: delivered.append((dest, text))
+    retry_state[pm_id]['next_try'] = 0
+    retry_state[ch_id]['next_try'] = 0
+    ai._deliver_due_reminders(bot, retry_state=retry_state)
+    assert _status(pm_id) == 'completed'
+    assert _status(ch_id) == 'completed'
+    assert len(delivered) == 2
+
+    # After max_attempts consecutive failures, reminder is marked failed
+    fail_id = ai._db_add_reminder(bot, 'Alice', 'Alice', 'doomed', past, nick_display='Alice')
+    bot.say = fail_say
+    retry_state.clear()
+    for _ in range(3):
+        if fail_id in retry_state:
+            retry_state[fail_id]['next_try'] = 0
+        ai._deliver_due_reminders(bot, retry_state=retry_state, max_attempts=3)
+    assert _status(fail_id) == 'failed'
+
+
+def test_b08_suggestion_approval_is_atomic(ai, stateful_ai_bot, monkeypatch):
+    import sqlite3
+    bot = stateful_ai_bot
+
+    # Manual approval (score=0.7): profile write failure rolls back suggestion approval
+    assert ai._db_add_fact_suggestion(bot, 'Alice', 'uses linux', 0.7, 'chat') is True
+    pending = ai._db_get_pending_suggestions(bot)
+    assert len(pending) == 1
+    sid = pending[0]['id']
+
+    orig_conn_fn = ai._db_add_profile_fact_conn
+
+    def fail_profile(*a, **k):
+        raise sqlite3.OperationalError('simulated write failure')
+
+    monkeypatch.setattr(ai, '_db_add_profile_fact_conn', fail_profile)
+    assert ai._db_approve_suggestion(bot, sid, 'End3r') is False
+
+    # Suggestion must still be pending (reviewed=0, approved=0)
+    with sqlite3.connect(bot.memory['grok_db_path']) as conn:
+        row = conn.execute('SELECT reviewed, approved FROM grok_profile_suggestions WHERE id = ?', (sid,)).fetchone()
+    assert row == (0, 0)
+    assert ai._db_get_user_profile(bot, 'Alice') is None
+
+    # Auto-approve (score=0.95): profile write failure rolls back entire insert+approval
+    assert ai._db_add_fact_suggestion(bot, 'Alice', 'loves coffee', 0.95, 'chat') is False
+    with sqlite3.connect(bot.memory['grok_db_path']) as conn:
+        row = conn.execute(
+            'SELECT id FROM grok_profile_suggestions WHERE nick = ? AND fact = ?',
+            ('alice', 'loves coffee'),
+        ).fetchone()
+    assert row is None
+    assert ai._db_get_user_profile(bot, 'Alice') is None
+
+    # Restore and verify happy path for both
+    monkeypatch.setattr(ai, '_db_add_profile_fact_conn', orig_conn_fn)
+    assert ai._db_approve_suggestion(bot, sid, 'End3r') is True
+    assert ai._db_add_fact_suggestion(bot, 'Alice', 'loves coffee', 0.95, 'chat') is True
+    prof = ai._db_get_user_profile(bot, 'Alice')
+    assert set(prof['facts']) == {'uses linux', 'loves coffee'}
+
+
+def test_b10_fact_confidence_validation_and_candidate_excerpt(ai, stateful_ai_bot):
+    bot = stateful_ai_bot
+
+    # Invalid confidence values are rejected without crashing or auto-approving
+    for bad in ('0.95', True, False, 1.5, -0.2, float('nan'), float('inf'), None):
+        assert ai._db_add_fact_suggestion(bot, 'Alice', f'fact {bad}', bad, 'chat') is False
+    assert ai._db_add_fact_suggestion(bot, 'Alice', '   ', 0.8, 'chat') is False
+
+    # Valid scores work
+    assert ai._db_add_fact_suggestion(bot, 'Alice', 'valid mid', 0.75, 'chat') is True
+    assert ai._db_add_fact_suggestion(bot, 'Alice', 'valid high', 0.95, 'chat') is True
+    assert ai._db_get_user_profile(bot, 'Alice')['facts'] == ['valid high']
+
+    # Extraction parser filters malformed items individually while keeping valid ones
+    class _FakeResp:
+        status_code = 200
+        def json(self):
+            payload = (
+                '[{"fact": "str conf", "confidence": "0.95"},'
+                ' {"fact": "bool conf", "confidence": true},'
+                ' {"fact": "too high", "confidence": 1.5},'
+                ' {"fact": "negative", "confidence": -0.2},'
+                ' {"fact": "good fact", "confidence": 0.85}]'
+            )
+            return {'choices': [{'message': {'content': payload}}]}
+
+    class _FakeSession:
+        def post(self, *a, **k):
+            return _FakeResp()
+
+    bot.memory['grok_session'] = _FakeSession()
+    bot.config.ai_multi.model = 'grok-test'
+    log = [('Alice', f'msg {i}', i) for i in range(6)]
+    extracted = ai._extract_facts_from_conversation(bot, log, 'Alice')
+    assert extracted == [('good fact', 0.85)]
+
+    # Candidate selection requires at least 1 message in the 30-line excerpt
+    stale_log = [('OldUser', f'line {i}', i) for i in range(10)] + [('RecentUser', f'line {i}', i) for i in range(35)]
+    cands = ai._select_fact_learning_candidates(stale_log, own_nicks={'glitchy'})
+    assert 'OldUser' not in cands
+    assert 'RecentUser' in cands

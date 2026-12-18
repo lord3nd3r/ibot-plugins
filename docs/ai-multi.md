@@ -107,7 +107,7 @@ Load it once with `$load ai-multi` (owner); after updating the file, `$reload ai
 | `BotNick: what do you remember about me` | Anyone | List all your saved facts |
 | `$grokreset` / `$grokreset me` | Anyone | Reset your conversation history across channels and PMs; preserve facts and preferences |
 | `$grokreset everything` | Anyone | Also delete your profile, facts, preferences, fact suggestions and personal roleplay settings |
-| `$grokreset channel` | Op+ / Admin | Reset all channel conversation history |
+| `$grokreset channel` | Op+ / Admin | Reset all saved and in-memory channel conversation history (keeps shared scrollback, PMs, profiles, and other channels) |
 | `$remind <duration\|<time>> <msg>` | Anyone | Set a timed reminder. Durations: `$remind 24h Do daily`, `$remind me 10m check oven`. Clock times in your saved timezone: `$remind 4pm blah`, `$remind 4:30pm blah`, `$remind 16:00 blah`, `$remind tomorrow 9am blah` (if that time already passed today, it is set for tomorrow; with no saved timezone the bot sends a private NOTICE on how to set one, e.g. "my timezone is central" or `$register_location <city>`). The confirmation names the channel (or `(PM)`) and shows the target time in your timezone plus UTC. Limits: 10 pending per user, 50 per channel, 300-char message, one `$remind` per 3s per user |
 | `$remind list` | Anyone | List your pending reminders, each with the channel it was set in (or `(PM)`), e.g. `[107] #Cyberspace in 17h 7m: "do the daily"` (first 5 shown, then "+N more") |
 | `$remind del <id>` | Anyone | Cancel a pending reminder by ID |
@@ -145,7 +145,7 @@ Load it once with `$load ai-multi` (owner); after updating the file, `$reload ai
 | `$throttle help` | Usage |
 | `$aipardon <nick>` | Clear a nick's leftover speed-limit strikes and any throttle |
 | `$testapi` | Test the Grok API directly |
-| `$showextract` | Show the last fact-extraction API response |
+| `$showextract` | Show the last fact-extraction API response (PM-only) |
 
 ### Admin PM Commands
 
