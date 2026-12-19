@@ -32,6 +32,7 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 | [🚪 Join](docs/join.md) | Make the bot join a channel (owner only) |
 | [🎬 YouTube Titles](docs/youtube_titles.md) | Auto-detect YouTube links and show video info |
 | [📰 RSS/Atom Feeds](docs/feeds.md) | Post new RSS/Atom feed items to subscribed channels (`$feed`) |
+| [🖼️ Caption Memes](docs/meme.md) | `$meme <template> <top> \| <bottom>` makes a caption meme and posts a sharey.org link; `$meme list` |
 | [🎨 Image Generation](docs/imagegen.md) | `$img <prompt>` makes an image with Cloudflare Workers AI and posts a sharey.org link |
 | [🔗 URL Titles](docs/url_titles.md) | Automatic webpage title fetching (`$urltitle on/off`) |
 | [🎙️ Auto Voice](docs/autovoice.md) | Activity-based auto-voicing for active chatters (per-channel threshold) |
@@ -41,7 +42,7 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 | [🛡️ JPQ Flood Protection](docs/jpq.md) | Join/Part/Quit cycle flood protection (enabled by default) |
 | [🔗 Markov Chain](docs/markov.md) | Learns from chat and generates random sentences from word trigrams |
 | [🔍 Wiki Search](docs/wiki.md) | Search Grokepedia and Wikipedia |
-| [💬 Quotes](docs/quote.md) | Save and search funny channel quotes |
+| [💬 Quotes](docs/quote.md) | Save and search funny channel quotes; vote with `$q up <id>` / `$q down <id>`, see `$q best` |
 | [🔧 Typo Correction](docs/fix.md) | Sed-style typo correction (`s/find/replace/`) |
 | [🆘 Rizon Help](docs/rizonhelp.md) | Rizon network help and FAQ |
 | [📬 Tell](docs/tell.md) | Leave offline messages for users, delivered when they next speak (`$tell`) |
@@ -51,6 +52,8 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 | [💅 Bitches](docs/bitches.md) | `$bitches [nick]` rounds up some bitches, Gone in 60 Seconds style |
 | [🎯 Weapons / Fire Everything](docs/fire.md) | bMotion-style weapons: `$fire <target>`, `$fire <weapon> at <target>`, `$fire everything at <target>`, `$nuke`, `$arsenal`; plain-English `glitchy shoot <nick>` / `glitchy fire everything at <nick>` |
 | [⚡ Powers](docs/power.md) | Each chatter can save up to two canon superpowers; glitchy remembers them (`$power`, `$power add`, `$power add <1|2> <desc>` to set a slot, `$power list`, `$power help`, `$power on`/`off` per channel, off by default) |
+| [🌐 Translation](docs/translate.md) | Quick single-line translation (`$tr <lang> <text>`, `$de-en <text>`); plain-English `glitchy translate <text> to <lang>` |
+| [🤠 Quickdraw](docs/quickdraw.md) | Fast reaction game (`$quickdraw`, `$qd`, `$pinggame`) with millisecond times, coin rewards, and `$quickdraw top` |
 | [🏓 CTCP Ping](docs/ping.md) | Colored CTCP latency meter (`$ping`, `$ping <nick>`) with 10-segment bar, emoji speed tiers, and plain-English `glitchy ping me` |
 | [📋 Help Link](docs/commands.md) | `$help` / `$commands` / `$cmds` link to this page and the `#glitchy` support channel |
 

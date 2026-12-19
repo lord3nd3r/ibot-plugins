@@ -12,6 +12,9 @@ Commands (all triggered with !quote):
   !quote last                — most recently added quote
   !quote info <id>           — who added it and when
   !quote top                 — top 5 most-quoted nicks
+  !quote up <id>             — upvote a quote (+1), one vote per nick (aliases: upvote, +)
+  !quote down <id>           — downvote a quote (-1), one vote per nick (aliases: downvote, -)
+  !quote best                — top 5 highest-rated quotes (aliases: top-rated, rated)
 
 Database: ~/.sopel/quotes.db  (SQLite, one DB shared across all channels)
 """
@@ -61,6 +64,16 @@ def _init_db():
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_quotes_nick ON quotes(channel, nick)"
         )
+        # Quote voting (added later): CREATE TABLE IF NOT EXISTS migrates existing DBs with no data loss.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS quote_votes (
+                quote_id  INTEGER NOT NULL,
+                channel   TEXT    NOT NULL COLLATE NOCASE,
+                voter     TEXT    NOT NULL COLLATE NOCASE,
+                vote      INTEGER NOT NULL,
+                PRIMARY KEY (quote_id, channel, voter)
+            )
+        """)
         conn.commit()
 
 
@@ -248,6 +261,84 @@ def _top_nicks(channel, limit=5):
 
 
 # ──────────────────────────────────────────────────────────────
+# Quote voting
+# ──────────────────────────────────────────────────────────────
+_UP_WORDS = ('up', 'upvote', '+', '+1')
+_DOWN_WORDS = ('down', 'downvote', '-', '-1')
+_BEST_WORDS = ('best', 'top-rated', 'toprated', 'rated')
+
+
+def _score(channel, qid):
+    """Net vote score for a quote."""
+    with _db_lock, _get_conn() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(vote), 0) AS s FROM quote_votes WHERE quote_id=? AND channel=?",
+            (qid, channel)
+        ).fetchone()
+    return int(row['s']) if row else 0
+
+
+def _score_tag(channel, qid):
+    s = _score(channel, qid)
+    if s == 0:
+        return ""
+    color = GREEN if s > 0 else '\x0304'
+    return f" {color}[{s:+d}]{RESET}"
+
+
+def _fmt_scored(channel, row):
+    return _fmt_quote(row) + _score_tag(channel, row['id'])
+
+
+def _cast_vote(channel, qid, voter, value):
+    """Record a vote. Returns (status, score) where status is
+    'new', 'changed', 'same'."""
+    voter = _clean_nick(voter).lower()
+    with _db_lock, _get_conn() as conn:
+        row = conn.execute(
+            "SELECT vote FROM quote_votes WHERE quote_id=? AND channel=? AND voter=?",
+            (qid, channel, voter)
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO quote_votes (quote_id, channel, voter, vote) VALUES (?,?,?,?)",
+                (qid, channel, voter, value)
+            )
+            status = 'new'
+        elif int(row['vote']) == value:
+            status = 'same'
+        else:
+            conn.execute(
+                "UPDATE quote_votes SET vote=? WHERE quote_id=? AND channel=? AND voter=?",
+                (value, qid, channel, voter)
+            )
+            status = 'changed'
+        conn.commit()
+        s = conn.execute(
+            "SELECT COALESCE(SUM(vote), 0) AS s FROM quote_votes WHERE quote_id=? AND channel=?",
+            (qid, channel)
+        ).fetchone()
+    return status, int(s['s'])
+
+
+def _best_quotes(channel, limit=5):
+    with _db_lock, _get_conn() as conn:
+        return conn.execute(
+            "SELECT q.*, COALESCE(SUM(v.vote), 0) AS score FROM quotes q "
+            "JOIN quote_votes v ON v.quote_id = q.id AND v.channel = q.channel "
+            "WHERE q.channel=? AND q.deleted=0 "
+            "GROUP BY q.id HAVING score > 0 "
+            "ORDER BY score DESC, q.id ASC LIMIT ?",
+            (channel, limit)
+        ).fetchall()
+
+
+def _clip(text, n=70):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= n else text[:n - 1].rstrip() + '…'
+
+
+# ──────────────────────────────────────────────────────────────
 # Permission helper
 # ──────────────────────────────────────────────────────────────
 def _is_admin(bot, trigger):
@@ -291,7 +382,7 @@ def cmd_quote(bot, trigger):
     if not args:
         q = _random_quote(channel)
         if q:
-            bot.say(_fmt_quote(q))
+            bot.say(_fmt_scored(channel, q))
         else:
             bot.reply("No quotes yet. Add one with: !quote add <nick> <text>")
         return
@@ -304,9 +395,45 @@ def cmd_quote(bot, trigger):
     if sub.isdigit():
         q = _get_by_id(channel, int(sub))
         if q:
-            bot.say(_fmt_quote(q))
+            bot.say(_fmt_scored(channel, q))
         else:
             bot.reply(f"No quote #{sub} found in {channel}.")
+        return
+
+    # ── !quote up/down <id> ──────────────────────────────────
+    if sub in _UP_WORDS or sub in _DOWN_WORDS:
+        value = 1 if sub in _UP_WORDS else -1
+        word = 'upvote' if value > 0 else 'downvote'
+        rid = rest.split()[0].lstrip('#') if rest else ''
+        if not rid.isdigit():
+            bot.reply(f"Usage: !quote {sub} <id>")
+            return
+        qid = int(rid)
+        if not _get_by_id(channel, qid):
+            bot.reply(f"No quote #{qid} in {channel}.")
+            return
+        status, score = _cast_vote(channel, qid, str(trigger.nick), value)
+        tag = f"{GREEN if score > 0 else ('\x0304' if score < 0 else GREY)}[{score:+d}]{RESET}"
+        if status == 'same':
+            bot.reply(f"You already {word}d quote #{qid}. Score: {tag}")
+        elif status == 'changed':
+            bot.say(f"{'👍' if value > 0 else '👎'} {trigger.nick} switched to {word} on quote #{qid}. Score: {tag}")
+        else:
+            bot.say(f"{'👍' if value > 0 else '👎'} {trigger.nick} {word}d quote #{qid}. Score: {tag}")
+        return
+
+    # ── !quote best ──────────────────────────────────────────
+    if sub in _BEST_WORDS:
+        rows = _best_quotes(channel)
+        if not rows:
+            bot.reply("No rated quotes yet. Upvote one with: !quote up <id>")
+            return
+        medals = ['🥇', '🥈', '🥉', '4.', '5.']
+        parts_out = [
+            f"{medals[i]} {BOLD}#{r['id']}{RESET} \"{_clip(r['text'])}\" {GREEN}[{r['score']:+d}]{RESET}"
+            for i, r in enumerate(rows)
+        ]
+        bot.say(f"Best quotes in {channel}: " + ' | '.join(parts_out))
         return
 
     # ── !quote add <nick> <text> ─────────────────────────────
@@ -334,7 +461,7 @@ def cmd_quote(bot, trigger):
             return
         bot.say(f"Found {len(results)} result(s) for \"{rest}\":")
         for row in results:
-            bot.say(_fmt_quote(row))
+            bot.say(_fmt_scored(channel, row))
         return
 
     # ── !quote by <nick> ─────────────────────────────────────
@@ -345,7 +472,7 @@ def cmd_quote(bot, trigger):
         nick_arg = _clean_nick(rest.split()[0])
         q = _random_quote(channel, nick=nick_arg)
         if q:
-            bot.say(_fmt_quote(q))
+            bot.say(_fmt_scored(channel, q))
         else:
             bot.reply(f"No quotes attributed to {nick_arg}.")
         return
@@ -375,7 +502,7 @@ def cmd_quote(bot, trigger):
     if sub == 'last':
         q = _last_quote(channel)
         if q:
-            bot.say(_fmt_quote(q))
+            bot.say(_fmt_scored(channel, q))
         else:
             bot.reply("No quotes yet.")
         return
@@ -394,6 +521,7 @@ def cmd_quote(bot, trigger):
             f"{BOLD}#{q['id']}{RESET} — "
             f"added by {BOLD}{q['added_by']}{RESET} "
             f"on {q['added_at']} UTC"
+            f"{_score_tag(channel, qid)}"
         )
         return
 
@@ -425,8 +553,8 @@ def cmd_quote(bot, trigger):
     if results:
         bot.say(f"Search results for \"{args}\":")
         for row in results:
-            bot.say(_fmt_quote(row))
+            bot.say(_fmt_scored(channel, row))
     else:
         bot.reply(
-            "Unknown subcommand. Try: add, search, by, del, count, last, info, top, random — or !quote <id>"
+            "Unknown subcommand. Try: add, search, by, del, count, last, info, top, random, up, down, best — or !quote <id>"
         )

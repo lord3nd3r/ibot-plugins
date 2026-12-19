@@ -9237,6 +9237,199 @@ def _nl_fire_try(bot, trigger, line, is_pm):
         return False
 
 
+def _load_sibling_plugin(name):
+    """Load a sibling plugin module (live if already loaded by ibot) for plain-English routing."""
+    import importlib.util
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    for live_name in ('ibot_plugins.' + name, 'sopel_modules.' + name, name):
+        live = sys.modules.get(live_name)
+        f = getattr(live, '__file__', None) if live is not None else None
+        if f and os.path.dirname(os.path.abspath(f)) == here:
+            return live
+    path = os.path.join(here, name + '.py')
+    cache = 'glitchy_' + name + '_nl'
+    existing = sys.modules.get(cache)
+    if existing is not None:
+        return existing
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location(cache, path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[cache] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(cache, None)
+        return None
+    return mod
+
+
+_NL_POLITE_RE = re.compile(
+    r"^(?:(?:can|could|would|will)\s+(?:you|u)\s+|please\s+|pls\s+|plz\s+|kindly\s+)+", re.IGNORECASE)
+
+
+def _nl_strip_address(line, bot_nick, is_pm):
+    """Return the request body with the bot address removed, or None if not addressed."""
+    t = (line or '').strip()
+    if t.startswith('\x01ACTION'):
+        t = '* ' + t[len('\x01ACTION'):].strip('\x01 ').strip()
+    nick = re.escape(str(bot_nick or ''))
+    if not nick:
+        return t if is_pm else None
+    end = r"(?![A-Za-z0-9_\-\[\]\\^{}|`])"
+    m = re.match(r"^(?:(?:hey|hi|yo|ok|okay|please|pls|plz|so|well|um|hmm|ayo|oi)\s+)*[,:]?\s*@?" + nick +
+                 end + r"[:,!]?\s*", t, re.IGNORECASE)
+    if m:
+        return t[m.end():].strip()
+    # trailing address: "translate hello to german, glitchy"
+    m = re.search(r"[,:]?\s+@?" + nick + end + r"[\s!.?]*$", t, re.IGNORECASE)
+    if m and m.start() > 0:
+        return t[:m.start()].strip()
+    return t if is_pm else None
+
+
+_NL_LANG_WORD = r"([A-Za-z\-]{2,20})"
+_NL_TR_TO_RE = re.compile(
+    r"^translate\s+(?:this\s+|that\s+)?(?:to|into|in)\s+" + _NL_LANG_WORD + r"\s*[:,]?\s+(.+)$", re.IGNORECASE)
+_NL_TR_FROM_RE = re.compile(
+    r"^translate\s+(.+?)\s+(?:from\s+" + _NL_LANG_WORD + r"\s+)?(?:to|into)\s+" + _NL_LANG_WORD + r"[\s.!?]*$",
+    re.IGNORECASE)
+_NL_TR_PAIR_RE = re.compile(r"^translate\s+([a-z]{2}(?:-[a-z]{2})?)-([a-z]{2}(?:-[a-z]{2})?)\s+(.+)$", re.IGNORECASE)
+
+
+def _nl_parse_translate(body, mod):
+    """Return (text, dst, src) for a plain-English translate request, else None."""
+    b = _NL_POLITE_RE.sub('', (body or '').strip())
+    if not re.match(r"^translate\b", b, re.IGNORECASE):
+        return None
+    m = _NL_TR_PAIR_RE.match(b)
+    if m and mod.normalize_lang(m.group(1)) and mod.normalize_lang(m.group(2)):
+        return m.group(3).strip(' "\''), m.group(2), m.group(1)
+    m = _NL_TR_TO_RE.match(b)
+    if m and mod.normalize_lang(m.group(1)):
+        return m.group(2).strip(' "\''), m.group(1), None
+    m = _NL_TR_FROM_RE.match(b)
+    if m and mod.normalize_lang(m.group(3)) and (m.group(2) is None or mod.normalize_lang(m.group(2))):
+        text = m.group(1).strip(' "\'')
+        text = re.sub(r"^(?:this|that)\s*:\s*", "", text, flags=re.IGNORECASE)
+        if text:
+            return text, m.group(3), m.group(2)
+    return None
+
+
+_NL_QD_RE = re.compile(
+    r"^(?:(?:let'?s|lets)\s+)?(?:(?:start|play|begin|run|do|launch)\s+)?(?:a\s+|the\s+)?"
+    r"(?:game\s+of\s+)?(?P<game>quick\s?draw|ping\s?game)(?:\s+game)?(?:\s+(?:please|pls|plz|now))?\s*[!.]*$",
+    re.IGNORECASE)
+_NL_QD_STATS_RE = re.compile(
+    r"^(?:show\s+(?:me\s+)?)?(?:the\s+)?(?:quick\s?draw|ping\s?game)\s+(?P<what>stats|top|leaderboard|scores)"
+    r"(?:\s+(?:for\s+)?(?P<nick>[^\s,!?]+))?\s*[!.?]*$", re.IGNORECASE)
+
+_NL_MEME_RE = re.compile(
+    r"^(?:meme|make|create|generate|do|give\s+me|gimme)\s+(.*)$", re.IGNORECASE)
+
+
+def _nl_parse_meme(body, mod):
+    b = _NL_POLITE_RE.sub('', (body or '').strip())
+    m = _NL_MEME_RE.match(b)
+    if not m:
+        return None
+    verb = b.split(None, 1)[0].lower()
+    rest = m.group(1).strip()
+    if verb == 'meme':
+        if rest.lower() in ('list', 'help', 'templates'):
+            return rest.lower()
+        return rest or None
+    mm = re.match(r"^(?:me\s+)?(?:a|an|the)?\s*([A-Za-z0-9_\-]+)\s+meme\b\s*(?:with|saying|that\s+says|of|:|,)?\s*(.*)$",
+                  rest, re.IGNORECASE)
+    if mm and mm.group(1).lower() not in (set(mod.TEMPLATES) | set(mod.LISTED)):
+        mm = None
+    if not mm:
+        mm = re.match(r"^(?:me\s+)?(?:a|an|the)?\s*meme\b\s+(?:with|using|of|from)\s+(?:the\s+)?([A-Za-z0-9_\-]+)"
+                      r"(?:\s+template)?\s*(?:with|saying|that\s+says|:|,)?\s*(.*)$", rest, re.IGNORECASE)
+    if not mm:
+        mm = re.match(r"^(?:me\s+)?(?:a|an|the)?\s*meme\b\s+(?:with|using|of|from)?\s*(?:the\s+)?([A-Za-z0-9_\-]+)"
+                      r"(?:\s+template)?\s*(?:with|saying|that\s+says|:|,)?\s*(.*)$", rest, re.IGNORECASE)
+    if not mm:
+        return None
+    tmpl = mm.group(1)
+    text = mm.group(2).strip()
+    known = set(mod.TEMPLATES) | set(mod.LISTED)
+    if tmpl.lower() not in known:
+        return None
+    return (tmpl + (' ' + text if text else '')).strip()
+
+
+def _nl_feature_dispatch(bot, trigger, cmd, args, is_pm):
+    last = bot.memory.setdefault('grok_nl_last', {})
+    key = str(trigger.nick).lower()
+    now = time.time()
+    if now - float(last.get(key, 0) or 0) < _NL_EXTRA_COOLDOWN:
+        return True
+    last[key] = now
+    pname = _nl_execute(bot, trigger, cmd, args, is_pm)
+    if not pname:
+        last.pop(key, None)
+        return False
+    _log(bot).info('nl feature: %s in %s -> %s%s %s (plugin %s)', trigger.nick, trigger.sender,
+                   _cmd_display_prefix(bot), cmd, args, pname)
+    return True
+
+
+def _nl_features_try(bot, trigger, line, is_pm):
+    """Route plain-English translate / quickdraw / meme requests to the real commands."""
+    try:
+        if getattr(trigger, 'is_relayed', False):
+            return False
+        on, _allow, deny = _nl_cfg(bot)
+        if not on:
+            return False
+        body = _nl_strip_address(line, str(getattr(bot, 'nick', '') or ''), is_pm)
+        if not body or len(body) > 1200:
+            return False
+        low = body.lower()
+        if 'translate' in low and 'translate' not in deny and 'tr' not in deny:
+            mod = _load_sibling_plugin('translate')
+            if mod is not None:
+                parsed = _nl_parse_translate(body, mod)
+                if parsed:
+                    text, dst, src = parsed
+                    dst_n = mod.normalize_lang(dst)
+                    src_n = mod.normalize_lang(src) if src else None
+                    args = (('%s-%s' % (src_n, dst_n)) if src_n else dst_n) + ' ' + text
+                    return _nl_feature_dispatch(bot, trigger, 'tr', args, is_pm)
+        if ('quickdraw' in low or 'quick draw' in low or 'pinggame' in low or 'ping game' in low) \
+                and 'quickdraw' not in deny and 'qd' not in deny and 'pinggame' not in deny:
+            b = _NL_POLITE_RE.sub('', body.strip())
+            ms = _NL_QD_STATS_RE.match(b)
+            if ms:
+                what = ms.group('what').lower()
+                if what in ('top', 'leaderboard', 'scores'):
+                    return _nl_feature_dispatch(bot, trigger, 'quickdraw', 'top', is_pm)
+                nick = (ms.group('nick') or '').lstrip('@')
+                return _nl_feature_dispatch(bot, trigger, 'quickdraw', ('stats ' + nick).strip(), is_pm)
+            mg = _NL_QD_RE.match(b)
+            if mg:
+                cmd = 'pinggame' if 'ping' in mg.group('game').lower() else 'quickdraw'
+                return _nl_feature_dispatch(bot, trigger, cmd, '', is_pm)
+        if 'meme' in low and 'meme' not in deny:
+            mod = _load_sibling_plugin('meme')
+            if mod is not None:
+                args = _nl_parse_meme(body, mod)
+                if args:
+                    return _nl_feature_dispatch(bot, trigger, 'meme', args, is_pm)
+        return False
+    except Exception:
+        try:
+            _log(bot).exception('nl features failed')
+        except Exception:
+            pass
+        return False
+
+
 # ==================== end natural-language actions ====================
 
 
@@ -9701,6 +9894,9 @@ def handle(bot, trigger, _intent_decided=False):
     # "glitchy roll up a joint"): run the real command through ibot's dispatcher.
     # Plain-English weapons requests ("glitchy fire everything at Bob", "glitchy shoot Bob"):
     # run $fire from fire.py. Only reached for addressed lines / PMs.
+    if not action_bot_mentioned and _nl_features_try(bot, trigger, line, is_pm):
+        return
+
     if not action_bot_mentioned and _nl_fire_try(bot, trigger, line, is_pm):
         return
 

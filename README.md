@@ -160,12 +160,14 @@ Click a name for the full command list and notes. [`commands.md`](commands.md) i
 | **voting** | Multi-option timed channel polls | [docs/voting.md](docs/voting.md) |
 | **monitor** | Per-channel chatter stats (lines, words, actions, kicks, joins, parts) | [docs/monitor.md](docs/monitor.md) |
 | **wiki** | Search Grokepedia, then Wikipedia | [docs/wiki.md](docs/wiki.md) |
-| **quote** | Save and search a channel quote database | [docs/quote.md](docs/quote.md) |
+| **quote** | Save and search a channel quote database; vote with `$q up <id>` / `$q down <id>`, see `$q best` | [docs/quote.md](docs/quote.md) |
+| **translate** | Quick single-line translation (`$tr <lang> <text>`, `$de-en <text>`) and plain-English `glitchy translate <text> to <lang>` | [docs/translate.md](docs/translate.md) |
 | **rizonhelp** | Rizon network help topics and FAQ | [docs/rizonhelp.md](docs/rizonhelp.md) |
 | **tell** | Store a message for an offline nick and deliver it by PM when they next speak | [docs/tell.md](docs/tell.md) |
 | **seen** | Report when a nick was last seen speaking in a channel | [docs/seen.md](docs/seen.md) |
 | **feeds** | RSS/Atom poster with a global feed list, per-channel subscriptions, and de-duplication (`$feed`) | [docs/feeds.md](docs/feeds.md) |
 | **imagegen** | `$img <prompt>` generates an image with Cloudflare Workers AI and posts a sharey.org link | [docs/imagegen.md](docs/imagegen.md) |
+| **meme** | Caption memes (`$meme <template> <top> \| <bottom>`, `$meme list`) posted as a sharey.org link | [docs/meme.md](docs/meme.md) |
 | **url_titles** | Fetch and show the HTML title of posted links (`$urltitle on` / `off`) | [docs/url_titles.md](docs/url_titles.md) |
 | **youtube_titles** | Show the title and channel for posted YouTube links (`$yt on` / `off`) | [docs/youtube_titles.md](docs/youtube_titles.md) |
 
@@ -182,6 +184,7 @@ Click a name for the full command list and notes. [`commands.md`](commands.md) i
 | **power** | Each chatter can save up to two canon superpowers that glitchy remembers (`$power`, `$power list`, `$power help`, `$power on`/`off` per channel, off by default) | [docs/power.md](docs/power.md) |
 | **fire** | bMotion-style weapons: `$fire <target>`, `$fire <weapon> at <target>`, `$fire everything at <target>`, plus `$nuke`, `$laser`, `$arsenal` and plain-English `glitchy shoot <nick>` | [docs/fire.md](docs/fire.md) |
 | **ping** | Colored CTCP latency meter (`$ping [nick]`) with 10-segment bar, emoji speed tiers, and plain-English `glitchy ping me` | [docs/ping.md](docs/ping.md) |
+| **quickdraw** | Fast reaction game (`$quickdraw`, `$qd`, `$pinggame`): first to type the cue wins coins; `$quickdraw stats` / `$quickdraw top` | [docs/quickdraw.md](docs/quickdraw.md) |
 | **commands** | `$help` / `$commands` / `$cmds` link to the command reference and `#glitchy` | [docs/commands.md](docs/commands.md) |
 
 ## 🔧 Configuring plugins

@@ -8,6 +8,7 @@ A comprehensive quote management system for ibot. Save and search funny or memor
 - Per-channel quote databases.
 - Subcommands for adding, searching, and managing quotes.
 - Stats for top quoted users.
+- Quote voting: upvote or downvote quotes and see the best-rated ones. Net scores show as `[+3]` / `[-1]` on `$q`, `$q <id>`, `$q last`, `$q by`, search results, and `$q info <id>` when non-zero.
 - ID-based retrieval and random quotes.
 
 ### Commands
@@ -26,6 +27,9 @@ The bot command prefix is **`$`**.
 | `$quote info <id>` | Show metadata (who added it and when) for a quote | `$quote info 42` |
 | `$quote top` | Show the top 5 most-quoted users in the channel | `$quote top` |
 | `$quote del <id>` | Delete a quote (Admins only) | `$quote del 42` |
+| `$quote up <id>` (aliases `$q upvote <id>`, `$q + <id>`) | Upvote a quote (+1). One vote per nick per quote; voting the other way switches your vote, and voting the same way again says you already voted | `$q up 42` |
+| `$quote down <id>` (aliases `$q downvote <id>`, `$q - <id>`) | Downvote a quote (-1), same one-vote-per-nick rule | `$q down 42` |
+| `$quote best` (aliases `$q top-rated`, `$q rated`) | Show the top 5 highest-rated quotes in the channel on one line | `$q best` |
 
 ---
 
