@@ -4859,6 +4859,24 @@ def _powers_prompt_note(bot, trigger, text, speaker, bot_nick, extra_nicks=None,
         return None
 
 
+def _powers_is_cast(bot, trigger, text, speaker, bot_nick):
+    """True only for an actual canon power cast/claim in a powers-on channel."""
+    try:
+        mod = _load_power_module()
+        if not mod:
+            return False
+        fn = getattr(mod, 'is_power_cast', None)
+        if fn is not None:
+            return bool(fn(bot, trigger, text, speaker, bot_nick))
+        # Older power.py without the helper: same rule, computed inline.
+        channel = getattr(trigger, 'sender', None) if trigger is not None else None
+        if not mod.channel_enabled(bot, channel):
+            return False
+        return bool(mod.looks_like_cast(text, bot_nick, speaker=speaker))
+    except Exception:
+        return False
+
+
 def _restore_power_nick_casing(bot, trigger, reply, text, speaker, bot_nick, extra_nicks=None):
     """Put original nick capitalization back if the model lowercased them."""
     try:
@@ -10381,10 +10399,17 @@ def handle(bot, trigger, _intent_decided=False):
         if _effect_prompt:
             messages.append({"role": "system", "content": _effect_prompt})
 
+    # Canon power casts are self-contained: only the saved-powers note and the
+    # current cast line go to the model, so older channel chatter, earlier turns,
+    # and profile facts cannot leak into the narration. Ordinary chat is untouched.
+    _is_power_cast = False
+    if not review_mode:
+        _is_power_cast = _powers_is_cast(bot, trigger, user_message, trigger.nick, bot_nick)
+
     # Inject user profile data if available
     # In channels, suppress auto-learned facts to avoid cross-channel leakage
     user_profile = _db_get_user_profile(bot, trigger.nick)
-    if user_profile:
+    if user_profile and not _is_power_cast:
         # Always include the asker's own facts — these are intentional user-stored notes
         # (auto-learned facts go into the *subject's* profile, so the asker's facts are safe)
         profile_text = _format_profile_for_context(
@@ -10429,7 +10454,7 @@ def handle(bot, trigger, _intent_decided=False):
         re.IGNORECASE,
     )
     _asking_about_user = bool(_asking_about_user_re.search(user_message))
-    for mentioned_nick in mentioned_nicks:
+    for mentioned_nick in ([] if _is_power_cast else mentioned_nicks):
         mentioned_profile = _db_get_user_profile(bot, mentioned_nick)
         if mentioned_profile:
             _include_mentioned_facts = is_pm or _time_needs_lookup or _asking_about_user
@@ -10469,7 +10494,9 @@ def handle(bot, trigger, _intent_decided=False):
     relevant_turns = []
     # Channel off: our own replies from unhinged sessions are left out of every context path.
     _unh_hide = [] if is_pm else _unhinged_hidden_intervals(bot, trigger.sender)
-    if not review_mode:
+    if _is_power_cast and not review_mode:
+        pass  # power cast: no earlier conversation turns
+    elif not review_mode:
         db_entries = _db_get_recent(bot, trigger.nick, channel='PM' if is_pm else str(trigger.sender), limit=20, with_ts=True)
         if db_entries:
             for role, text, _hts in db_entries:
@@ -10583,7 +10610,7 @@ def handle(bot, trigger, _intent_decided=False):
             try:
                 now_ts = time.time()
                 with chan_lock:
-                    chan_log_dq = bot.memory.get('grok_channel_log', {}).get(
+                    chan_log_dq = None if _is_power_cast else bot.memory.get('grok_channel_log', {}).get(
                         trigger.sender.lower()
                     )
                     if chan_log_dq:
@@ -10866,6 +10893,8 @@ def handle(bot, trigger, _intent_decided=False):
 
         # After the unhinged reminder so this is the last system line before the question.
         _asker_facts = (user_profile or {}).get('facts') if user_profile else None
+        if _is_power_cast:
+            _asker_facts = None  # power cast: saved definitions are old personal trivia too
         _append_saved_definition(messages, user_message, _asker_facts)
         _log_saved_definitions(bot, user_message, _asker_facts)
         messages.append({

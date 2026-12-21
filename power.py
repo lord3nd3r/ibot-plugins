@@ -787,6 +787,18 @@ def looks_like_cast(text, bot_nick=None, speaker=None) -> bool:
     return bool(_FIRST_PERSON_CAST.search(body) or _LEADING_CAST.search(body))
 
 
+def is_power_cast(bot, trigger, text, speaker, bot_nick=None) -> bool:
+    """True only when canon powers are on in this channel AND the message claims a cast.
+
+    Ordinary chat in a powers-on channel is False (prompt_note still returns its
+    "not a cast" note for those, so prompt_note being non-empty is NOT a cast flag).
+    """
+    channel = getattr(trigger, 'sender', None) if trigger is not None else None
+    if not channel_enabled(bot, channel):
+        return False
+    return looks_like_cast(text, bot_nick, speaker=speaker)
+
+
 def message_targets_bot(text, bot_nick, speaker=None) -> bool:
     """True if the (cast) target is the bot: 'you', 'u', or the bot's nick."""
     if not bot_nick:

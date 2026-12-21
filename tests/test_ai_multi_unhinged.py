@@ -637,3 +637,92 @@ def test_handle_canon_powers_prompt_keeps_nick_case_and_is_mode_aware(unhinged):
     finally:
         pw.reset_for_tests()
         td.cleanup()
+
+
+def _power_iso_bot(name, unhinged, powers_on=True):
+    pw = ai._load_power_module()
+    assert pw is not None
+    b = _focus_bot(name, unhinged)
+    td = tempfile.mkdtemp(prefix='pwr-iso-')
+    b.config.core.homedir = td
+    pw.reset_for_tests()
+    pw.load(b)
+    if powers_on:
+        assert pw.set_channel_enabled(b, '#cy', True)
+    assert pw.add_power(b, 'End3r', 'anal sex', account='end3r')[0] == 'ok'
+    assert pw.add_power(b, 'End3r', 'a lit joint', account='end3r')[0] == 'ok'
+    assert pw.add_power(b, 'Golden1', 'laser eyes')[0] == 'ok'
+    now = time.time()
+    b.memory['grok_channel_log']['#cy'] = deque([
+        ('End3r', 'This flavor is Dragon strawnana', now - 9000),
+        ('jenny', 'glitchy what was the vape talk about', now - 4000),
+        ('glitchy', 'jenny: you all were talking about vape flavors', now - 3990),
+        ('Golden1', 'hey Golden1 here', now - 30),
+        ('End3r', 'glitchy I use power 2 on Golden1', now),
+    ], maxlen=300)
+    with sqlite3.connect(b.memory['grok_db_path']) as c:
+        c.execute('INSERT INTO grok_user_history (nick, source, role, text, ts) VALUES (?,?,?,?,?)',
+                  ('end3r', '#cy', 'user', 'glitchy tell me a vape joke HISTVAPE', iso(now - 8000)))
+        c.execute('INSERT INTO grok_user_history (nick, source, role, text, ts) VALUES (?,?,?,?,?)',
+                  ('end3r', '#cy', 'assistant', 'HISTREPLY about dragonfruit pods', iso(now - 7990)))
+        for nick, fact in (('end3r', 'End3r likes FACTVAPE mango ice'), ('golden1', 'Golden1 FACTGOLD trivia')):
+            c.execute('INSERT INTO grok_user_profiles (nick, facts) VALUES (?,?)', (nick, json.dumps([fact])))
+    return b, pw, td
+
+
+import json
+import shutil
+
+
+@pytest.mark.parametrize('unhinged', [False, True])
+@pytest.mark.parametrize('cast', ['glitchy I use power 2 on Golden1', 'glitchy I cast fireball at Golden1'])
+def test_power_cast_prompt_is_isolated_from_old_context(unhinged, cast):
+    """2026-12-20 #Cyberspace: 'glitchy I use power 2 on Golden1' narrated a
+    'Dragon strawnana' cloud from vape talk hours earlier."""
+    b, pw, td = _power_iso_bot('pwriso%d%s' % (unhinged, abs(hash(cast))), unhinged)
+    try:
+        task = _task_for(b, cast, nick='End3r')
+        msgs = task['messages']
+        blob = repr(msgs)
+        notes = [m['content'] for m in msgs if m.get('role') == 'system' and 'CANON POWERS:' in m.get('content', '')]
+        assert notes and 'End3r: anal sex; a lit joint' in notes[-1]
+        assert 'Golden1: laser eyes' in notes[-1]
+        assert msgs[-1]['role'] == 'user' and cast.replace('glitchy ', '', 1) in msgs[-1]['content']
+        for leak in ('Dragon strawnana', 'vape talk', 'vape flavors', 'Recent channel conversation log',
+                     'HISTVAPE', 'HISTREPLY', 'FACTVAPE', 'FACTGOLD', 'Profile for End3r', 'Profile for Golden1'):
+            assert leak not in blob, (leak, blob)
+        assert [m for m in msgs if m['role'] in ('user', 'assistant')] == [msgs[-1]]
+        assert ('UNHINGED MODE:' in blob) is unhinged
+    finally:
+        pw.reset_for_tests()
+        shutil.rmtree(td, ignore_errors=True)
+
+
+@pytest.mark.parametrize('unhinged', [False, True])
+def test_ordinary_chat_in_powers_on_channel_keeps_context(unhinged):
+    b, pw, td = _power_iso_bot('pwrchat%d' % unhinged, unhinged)
+    try:
+        for i, line in enumerate(('glitchy what were people talking about?', 'glitchy hey there')):
+            task = _task_for(b, line, nick='End3r' if i == 0 else 'Talker7')
+            blob = repr(task['messages'])
+            assert 'not a cast' in blob, line
+            assert 'Dragon strawnana' in blob, (line, blob)
+            assert 'Recent channel conversation log' in blob, line
+            if i == 0:  # per-user history and profile belong to End3r
+                assert 'HISTVAPE' in blob and 'HISTREPLY' in blob, (line, blob)
+                assert 'FACTVAPE' in blob, (line, blob)
+    finally:
+        pw.reset_for_tests()
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def test_cast_wording_in_powers_off_channel_keeps_context():
+    b, pw, td = _power_iso_bot('pwrisooff', False, powers_on=False)
+    try:
+        task = _task_for(b, 'glitchy I cast fireball at Golden1', nick='End3r')
+        blob = repr(task['messages'])
+        assert 'CANON POWERS:' not in blob
+        assert 'Dragon strawnana' in blob and 'HISTVAPE' in blob
+    finally:
+        pw.reset_for_tests()
+        shutil.rmtree(td, ignore_errors=True)
