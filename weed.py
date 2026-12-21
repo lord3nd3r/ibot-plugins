@@ -962,6 +962,61 @@ _IN_LATE_ITEMS = {
 }
 
 
+# First-time $in join lines. The first template of each pool is the classic
+# line; the rest add variety. {holder} is whoever held the item just before
+# this join (the previous $in, not necessarily the starter).
+_JOIN_TEMPLATES = [
+    "{nick} grabs the {item} from {holder} and joins the session {emoji}",
+    "{nick} takes the {item} from {holder}, sparks up and hops into the circle {emoji}",
+    "{nick} slides into the circle, lifts the {item} from {holder} and takes a hit {emoji}",
+    "{nick} joins the sesh and pulls the {item} right out of {holder}'s hands {emoji}",
+    "{nick} pulls up a chair, grabs the {item} from {holder} and rips it {emoji}",
+    "{nick} swoops in on the rotation and claims the {item} from {holder} {emoji}",
+]
+_JOIN_TRIP_TEMPLATES = [
+    "{nick} grabs {the_item} from {holder} and joins the trip {emoji}",
+    "{nick} takes the {item} from {holder} and drifts off into the trip {emoji}",
+    "{nick} joins the trip, lifting the {item} from {holder} {emoji}",
+    "{nick} wanders into the trip and takes the {item} from {holder} {emoji}",
+]
+_JOIN_MUNCHIES_TEMPLATES = [
+    "{nick} raids the snacks with {holder} and joins the session {emoji}",
+    "{nick} grabs a bag of snacks from {holder} and joins the munchies {emoji}",
+    "{nick} joins the snack raid and swipes a handful from {holder} {emoji}",
+    "{nick} pulls up for munchies and takes the snacks from {holder} {emoji}",
+]
+_JOIN_EDIBLE_TEMPLATES = [
+    "{nick} grabs an edible from {holder} and joins the session {emoji}",
+    "{nick} takes an edible from {holder} and joins the sesh {emoji}",
+    "{nick} joins in and nibbles an edible from {holder} {emoji}",
+    "{nick} slides into the circle and snags an edible from {holder} {emoji}",
+]
+
+
+def _join_pool(cmd):
+    """Template pool for a first-time $in join of this session command."""
+    cmd = str(cmd or '').lower()
+    if cmd in ('acid', 'lsd', 'shrooms', 'mushrooms', 'peyote', 'mescaline', 'trip'):
+        return _JOIN_TRIP_TEMPLATES
+    if cmd == 'munchies':
+        return _JOIN_MUNCHIES_TEMPLATES
+    if cmd in ('edible', 'edibles'):
+        return _JOIN_EDIBLE_TEMPLATES
+    return _JOIN_TEMPLATES
+
+
+def _pick_no_repeat(pool, channel, field):
+    """random.choice(pool), but never the template this session used last for field."""
+    with LOCK:
+        sess = ACTIVE_SESSIONS.get(_session_key(channel))
+        last = sess.get(field) if sess else None
+        choices = [t for t in pool if t != last] or list(pool)
+        pick = random.choice(choices)
+        if sess is not None:
+            sess[field] = pick
+    return pick
+
+
 def _late_join_line(nick, starter, cmd):
     """One fun channel line for a $in after the countdown already finished."""
     cmd = str(cmd or '').lower()
@@ -981,6 +1036,29 @@ def _late_join_line(nick, starter, cmd):
     if cmd == 'hoss':
         return f"{nick} grabs the hoss from {starter} and joins the session 🐴"
     return f"{nick} grabs the {item} from {starter} and joins the session 🔥"
+
+
+# Countdown-phase first-time $in lines (short, like the classic "X is in").
+_COUNTDOWN_JOIN_TEMPLATES = [
+    "{nick} is in 🔥 (got it from {holder})",
+    "{nick} hops in 🔥 and takes it from {holder}",
+    "{nick} joins the circle 🔥, grabbing it from {holder}",
+    "{nick} is in 🔥, lifting it right out of {holder}'s hands",
+]
+
+
+def _countdown_join_line(nick, holder, channel=None):
+    """Varied, no-repeat line for a first-time $in during the countdown."""
+    tpl = _pick_no_repeat(_COUNTDOWN_JOIN_TEMPLATES, channel, 'last_cd_join_tpl')
+    return tpl.format(nick=nick, holder=holder)
+
+
+def _join_line(nick, holder, cmd, channel=None):
+    """Varied, no-repeat line for a first-time $in, naming the previous holder."""
+    item, emoji, _pool = _session_item_phrase(cmd)
+    the_item = ('a ' + item) if item == 'tab' else ('an ' + item) if item == 'edible' else ('the ' + item)
+    tpl = _pick_no_repeat(_join_pool(cmd), channel, 'last_join_tpl')
+    return tpl.format(nick=nick, holder=holder, item=item, the_item=the_item, emoji=emoji)
 
 
 # Grab-back lines for $in by someone already in the session while someone else
@@ -1032,10 +1110,11 @@ def _session_item_phrase(cmd):
     return item, '🔥', _GRAB_BACK_TEMPLATES
 
 
-def _grab_back_line(nick, holder, cmd):
+def _grab_back_line(nick, holder, cmd, channel=None):
     """One fun channel line for someone already in taking the item back with $in."""
     item, emoji, pool = _session_item_phrase(cmd)
-    return random.choice(pool).format(nick=nick, holder=holder, item=item, emoji=emoji)
+    tpl = _pick_no_repeat(pool, channel, 'last_snag_tpl') if channel is not None else random.choice(pool)
+    return tpl.format(nick=nick, holder=holder, item=item, emoji=emoji)
 
 
 def _format_session_nicks(nicks):
@@ -1049,11 +1128,15 @@ def _format_session_nicks(nicks):
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+# Subtle one-line hint appended to the session's final line so people know
+# they can jump in with $in.
+IN_JOIN_HINT = "(type $in to join)"
+
+
 def _format_session_final(nicks, final_msg):
     names = _format_session_nicks(nicks)
-    if names:
-        return f"{names} — {final_msg}"
-    return final_msg
+    line = f"{names} — {final_msg}" if names else final_msg
+    return f"{line} {IN_JOIN_HINT}"
 
 
 def _start_countdown(bot, channel, cmd, countdown_msgs, final_msgs, source='command', starter=None):
@@ -1491,13 +1574,16 @@ def in_command(bot, trigger):
     if status == 'holding':
         bot.notice("It's already in your hands — pass it with $pass <nick>", trigger.nick)
         return
+    info = info or {}
+    # 'from' is whoever held the item just before this $in (true circle rotation).
+    prev_holder = info.get('from') or info.get('starter')
     if status == 'grab':
-        bot.say(_grab_back_line(trigger.nick, info.get('from'), info.get('cmd')), channel)
+        bot.say(_grab_back_line(trigger.nick, prev_holder, info.get('cmd'), channel), channel)
         return
-    if (info or {}).get('phase') == 'lit':
-        bot.say(_late_join_line(trigger.nick, info.get('starter'), info.get('cmd')), channel)
+    if info.get('phase') == 'lit':
+        bot.say(_join_line(trigger.nick, prev_holder, info.get('cmd'), channel), channel)
         return
-    bot.say(f"{trigger.nick} is in 🔥", channel)
+    bot.say(_countdown_join_line(trigger.nick, prev_holder, channel), channel)
 
 
 # =======================

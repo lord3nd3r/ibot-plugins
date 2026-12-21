@@ -87,8 +87,8 @@ def test_format_session_nicks_and_final(weed):
     assert weed._format_session_final(
         ['Mike-420', 'Golden1', 'End3r'],
         'coughing is just your lungs applauding',
-    ) == 'Mike-420, Golden1 and End3r — coughing is just your lungs applauding'
-    assert weed._format_session_final([], 'solo puff') == 'solo puff'
+    ) == 'Mike-420, Golden1 and End3r — coughing is just your lungs applauding (type $in to join)'
+    assert weed._format_session_final([], 'solo puff') == 'solo puff (type $in to join)'
 
 
 def test_late_join_line_varies_by_item(weed):
@@ -144,10 +144,9 @@ def test_in_joins_and_people_already_in_can_snag(weed):
     bot = _Bot()
     weed.in_command(bot, _Trig('Golden1', 'in'))
     weed.in_command(bot, _Trig('End3r', 'in'))
-    assert bot.said == [
-        ('Golden1 is in 🔥', '#Cyberspace'),
-        ('End3r is in 🔥', '#Cyberspace'),
-    ]
+    assert len(bot.said) == 2
+    assert _is_cd_join(weed, bot.said[0][0], 'Golden1', 'Mike-420'), bot.said[0]
+    assert _is_cd_join(weed, bot.said[1][0], 'End3r', 'Golden1'), bot.said[1]
     # End3r holds it now; Golden1 (already in) snags it from End3r.
     weed.in_command(bot, _Trig('Golden1', 'in'))
     assert len(bot.said) == 3
@@ -168,7 +167,7 @@ def test_in_joins_and_people_already_in_can_snag(weed):
     assert sess['holder'] == 'Mike-420'
     assert weed._format_session_final(
         sess['nicks'], 'coughing is just your lungs applauding',
-    ) == 'Mike-420, Golden1 and End3r — coughing is just your lungs applauding'
+    ) == 'Mike-420, Golden1 and End3r — coughing is just your lungs applauding (type $in to join)'
 
 
 def test_starter_holds_first_and_holder_notice(weed):
@@ -186,7 +185,7 @@ def test_starter_snags_back_after_join(weed):
     bot = _Bot()
     weed.in_command(bot, _Trig('DmD', 'in'))
     weed.in_command(bot, _Trig('End3r', 'in'))
-    assert bot.said[0] == ('DmD is in 🔥', '#Cyberspace')
+    assert _is_cd_join(weed, bot.said[0][0], 'DmD', 'End3r'), bot.said[0]
     assert len(bot.said) == 2
     assert _is_snag(weed, bot.said[1][0], 'End3r', 'DmD'), bot.said[1]
     assert 'bowl' in bot.said[1][0]
@@ -248,14 +247,17 @@ def test_snag_works_after_final_line_and_uses_session_item(weed):
     weed._mark_session_lit('#Cyberspace')
     bot = _Bot()
     weed.in_command(bot, _Trig('DmD', 'in'))
-    assert bot.said == [('DmD grabs the hoss from End3r and joins the session 🐴', '#Cyberspace')]
+    assert len(bot.said) == 1
+    assert _is_join(weed, bot.said[0][0], 'DmD', 'End3r'), bot.said[0]
+    assert 'hoss' in bot.said[0][0]
     weed.in_command(bot, _Trig('End3r', 'in'))
     assert len(bot.said) == 2
     assert _is_snag(weed, bot.said[1][0], 'End3r', 'DmD')
     assert 'hoss' in bot.said[1][0]
     # A newcomer after the final line still gets the normal late-join line and becomes holder.
     weed.in_command(bot, _Trig('Pomni', 'in'))
-    assert bot.said[2] == ('Pomni grabs the hoss from End3r and joins the session 🐴', '#Cyberspace')
+    assert _is_join(weed, bot.said[2][0], 'Pomni', 'End3r'), bot.said[2]
+    assert 'hoss' in bot.said[2][0]
     assert weed.ACTIVE_SESSIONS['#cyberspace']['holder'] == 'Pomni'
     assert weed.ACTIVE_SESSIONS['#cyberspace']['nicks'] == ['End3r', 'DmD', 'Pomni']
 
@@ -268,7 +270,7 @@ def test_snag_lines_have_several_variants_per_item(weed):
     assert len(seen) >= 3
     assert all('bowl' in line and 'DmD' in line for line in seen)
     assert 'tab' in weed._grab_back_line('End3r', 'DmD', 'acid')
-    assert 'snacks' in weed._grab_back_line('End3r', 'DmD', 'munchies')
+    assert 'snack' in weed._grab_back_line('End3r', 'DmD', 'munchies')
 
 
 def test_snag_does_not_touch_cooldowns(weed):
@@ -308,13 +310,13 @@ def test_in_does_not_touch_cooldowns(weed):
     assert bot.notices == [("Nothing's lit right now.", 'End3r')]
     weed._open_session('#Cyberspace', 'Mike-420', 'acid', now=started)
     weed.in_command(bot, _Trig('Golden1', 'in'))
-    assert ('Golden1 is in 🔥', '#Cyberspace') in bot.said
+    assert any(_is_cd_join(weed, text, 'Golden1', 'Mike-420') for text, dest in bot.said), bot.said
     assert weed.LAST_USED == {'#Cyberspace': started}
     assert weed.PER_USER_LAST == {('#Cyberspace', 'Golden1'): 456.0}
     # Late $in during the leftover cooldown also must not consume it.
     weed._mark_session_lit('#Cyberspace')
     weed.in_command(bot, _Trig('Pomni', 'in'))
-    assert any(text.startswith('Pomni grabs') for text, dest in bot.said)
+    assert any(text.startswith('Pomni ') and _is_join(weed, text, 'Pomni', 'Golden1') for text, dest in bot.said), bot.said
     assert weed.LAST_USED == {'#Cyberspace': started}
     assert weed.PER_USER_LAST == {('#Cyberspace', 'Golden1'): 456.0}
 
@@ -359,7 +361,7 @@ def test_countdown_final_names_everyone_and_keeps_session_for_cooldown(weed, mon
         ['coughing is just your lungs applauding'],
     )
     assert bot.said == [(
-        'Mike-420, Golden1 and End3r — coughing is just your lungs applauding',
+        'Mike-420, Golden1 and End3r — coughing is just your lungs applauding (type $in to join)',
         '#Cyberspace',
     )]
     sess = weed.ACTIVE_SESSIONS['#cyberspace']
@@ -368,10 +370,8 @@ def test_countdown_final_names_everyone_and_keeps_session_for_cooldown(weed, mon
     # Late join after "Puff puff pass!" still works during the cooldown.
     bot2 = _Bot()
     weed.in_command(bot2, _Trig('Pomni', 'in'))
-    assert bot2.said == [(
-        'Pomni grabs the joint from Mike-420 and joins the session 🔥',
-        '#Cyberspace',
-    )]
+    assert len(bot2.said) == 1
+    assert _is_join(weed, bot2.said[0][0], 'Pomni', 'End3r'), bot2.said[0]
     assert bot2.notices == []
     # Pomni holds it now, so Golden1 and the starter can snag it back.
     weed.in_command(bot2, _Trig('Golden1', 'in'))
@@ -456,3 +456,149 @@ def test_join_session_is_thread_safe(weed):
     assert weed.ACTIVE_SESSIONS['#cyberspace']['holder'] == 'User0'
     assert weed._join_session('#Cyberspace', 'User0')[0] == 'holding'
     assert len(weed.ACTIVE_SESSIONS['#cyberspace']['nicks']) == 41
+
+
+def _join_templates(weed):
+    return (weed._JOIN_TEMPLATES + weed._JOIN_TRIP_TEMPLATES
+            + weed._JOIN_MUNCHIES_TEMPLATES + weed._JOIN_EDIBLE_TEMPLATES)
+
+
+_ITEMS = (('joint', '🔥'), ('bowl', '🔥'), ('dab rig', '🔥'), ('tab', '🌈'),
+          ('shrooms', '🍄'), ('peyote', '🌵'), ('pipe', '🌀'), ('snacks', '🍕'),
+          ('edible', '🍪'), ('hoss', '🐴'), ('bong', '🔥'), ('blunt', '🔥'),
+          ('spliff', '🔥'), ('doobie', '🔥'), ('vape', '🔥'), ('hash', '🔥'),
+          ('keef', '🔥'), ('kief', '🔥'))
+
+
+def _render(tpl, nick, holder, item, emoji):
+    the_item = ('a ' + item) if item == 'tab' else ('an ' + item) if item == 'edible' else ('the ' + item)
+    return tpl.format(nick=nick, holder=holder, item=item, the_item=the_item, emoji=emoji)
+
+
+def _is_join(weed, text, nick, holder):
+    return any(_render(tpl, nick, holder, item, emoji) == text
+               for tpl in _join_templates(weed) for item, emoji in _ITEMS)
+
+
+def _template_of(text, nick, holder, pool):
+    for tpl in pool:
+        for item, emoji in _ITEMS:
+            if _render(tpl, nick, holder, item, emoji) == text:
+                return tpl
+    return None
+
+
+def _is_cd_join(weed, text, nick, holder):
+    return any(tpl.format(nick=nick, holder=holder) == text
+               for tpl in weed._COUNTDOWN_JOIN_TEMPLATES)
+
+
+def test_circle_rotation_live_log_bong(weed):
+    # 2026-12-20: End3r packed the bong; DmD $in, then jsman $in.
+    # jsman must take it from DmD (the current holder), not from End3r.
+    now = time.time()
+    weed.LAST_USED['#Cyberspace'] = now
+    weed._open_session('#Cyberspace', 'End3r', 'bong', now=now)
+    weed._mark_session_lit('#Cyberspace')
+    bot = _Bot()
+    weed.in_command(bot, _Trig('DmD', 'in'))
+    assert _is_join(weed, bot.said[0][0], 'DmD', 'End3r'), bot.said[0]
+    assert weed.ACTIVE_SESSIONS['#cyberspace']['holder'] == 'DmD'
+    weed.in_command(bot, _Trig('jsman', 'in'))
+    assert _is_join(weed, bot.said[1][0], 'jsman', 'DmD'), bot.said[1]
+    assert 'End3r' not in bot.said[1][0]
+    assert weed.ACTIVE_SESSIONS['#cyberspace']['holder'] == 'jsman'
+    # End3r snags it back from jsman, the current holder.
+    weed.in_command(bot, _Trig('End3r', 'in'))
+    assert _is_snag(weed, bot.said[2][0], 'End3r', 'jsman'), bot.said[2]
+    assert weed.ACTIVE_SESSIONS['#cyberspace']['holder'] == 'End3r'
+    # DmD (already in) snags from End3r; a newcomer then takes it from DmD.
+    weed.in_command(bot, _Trig('DmD', 'in'))
+    assert _is_snag(weed, bot.said[3][0], 'DmD', 'End3r'), bot.said[3]
+    weed.in_command(bot, _Trig('Pomni', 'in'))
+    assert _is_join(weed, bot.said[4][0], 'Pomni', 'DmD'), bot.said[4]
+    assert weed.ACTIVE_SESSIONS['#cyberspace']['holder'] == 'Pomni'
+    assert weed.ACTIVE_SESSIONS['#cyberspace']['nicks'] == ['End3r', 'DmD', 'jsman', 'Pomni']
+
+
+def test_circle_rotation_during_countdown(weed):
+    weed._open_session('#Cyberspace', 'End3r', 'joint')
+    bot = _Bot()
+    weed.in_command(bot, _Trig('DmD', 'in'))
+    weed.in_command(bot, _Trig('jsman', 'in'))
+    assert len(bot.said) == 2
+    assert _is_cd_join(weed, bot.said[0][0], 'DmD', 'End3r'), bot.said[0]
+    assert _is_cd_join(weed, bot.said[1][0], 'jsman', 'DmD'), bot.said[1]
+    assert weed.ACTIVE_SESSIONS['#cyberspace']['holder'] == 'jsman'
+
+
+def test_session_final_line_hints_in_for_every_session_type(weed, monkeypatch):
+    monkeypatch.setattr(weed.random, 'choice', lambda seq: seq[0])
+    for cmd in sorted(weed.DATA):
+        weed.reset_for_tests()
+        weed.LAST_USED['#Cyberspace'] = time.time()
+        weed._open_session('#Cyberspace', 'End3r', cmd)
+        bot = _Bot()
+        finals = weed.DATA[cmd][2]
+        weed._countdown_and_final(bot, '#Cyberspace', cmd, [], finals)
+        assert len(bot.said) == 1, (cmd, bot.said)
+        text = bot.said[0][0]
+        assert text.startswith('End3r '), (cmd, text)
+        assert text.endswith('(type $in to join)'), (cmd, text)
+        assert chr(10) not in text
+
+
+def test_back_to_back_late_joins_do_not_repeat_template(weed):
+    for cmd in ('bong', 'acid', 'munchies', 'edible'):
+        weed.reset_for_tests()
+        now = time.time()
+        weed.LAST_USED['#Cyberspace'] = now
+        weed._open_session('#Cyberspace', 'Starter', cmd, now=now)
+        weed._mark_session_lit('#Cyberspace')
+        bot = _Bot()
+        prev_holder = 'Starter'
+        last_tpl = None
+        pool = weed._join_pool(cmd)
+        assert len(pool) >= 3
+        for i in range(30):
+            nick = 'Joiner%d' % i
+            weed.in_command(bot, _Trig(nick, 'in'))
+            text = bot.said[-1][0]
+            assert _is_join(weed, text, nick, prev_holder), (cmd, text, prev_holder)
+            tpl = _template_of(text, nick, prev_holder, pool)
+            assert tpl is not None
+            assert tpl != last_tpl, (cmd, text)
+            last_tpl = tpl
+            prev_holder = nick
+
+
+def test_back_to_back_snags_do_not_repeat_template(weed):
+    weed._open_session('#Cyberspace', 'End3r', 'bong')
+    bot = _Bot()
+    weed.in_command(bot, _Trig('DmD', 'in'))
+    last_tpl = None
+    for i in range(30):
+        nick, holder = ('End3r', 'DmD') if i % 2 == 0 else ('DmD', 'End3r')
+        weed.in_command(bot, _Trig(nick, 'in'))
+        text = bot.said[-1][0]
+        tpl = _template_of(text, nick, holder, weed._GRAB_BACK_TEMPLATES)
+        assert tpl is not None, text
+        assert tpl != last_tpl, text
+        last_tpl = tpl
+
+
+def test_back_to_back_countdown_joins_do_not_repeat_template(weed):
+    weed._open_session('#Cyberspace', 'Starter', 'bong')
+    bot = _Bot()
+    prev = 'Starter'
+    last = None
+    for i in range(30):
+        nick = 'Joiner%d' % i
+        weed.in_command(bot, _Trig(nick, 'in'))
+        text = bot.said[-1][0]
+        tpl = next((t for t in weed._COUNTDOWN_JOIN_TEMPLATES
+                    if t.format(nick=nick, holder=prev) == text), None)
+        assert tpl is not None, (text, prev)
+        assert tpl != last, text
+        last = tpl
+        prev = nick
