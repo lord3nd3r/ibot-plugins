@@ -13,7 +13,6 @@
 </p>
 
 <p align="center">
-  <a href="https://3nd3r.net/paypal"><img alt="Donate with PayPal" src="https://img.shields.io/badge/Donate-PayPal-0070ba?style=flat-square&logo=paypal&logoColor=white"></a>
   <a href="https://3nd3r.net/cashapp"><img alt="Donate with Cash App" src="https://img.shields.io/badge/Donate-Cash%20App-00d632?style=flat-square&logo=cashapp&logoColor=white"></a>
   <a href="https://3nd3r.net/venmo"><img alt="Donate with Venmo" src="https://img.shields.io/badge/Donate-Venmo-008cff?style=flat-square&logo=venmo&logoColor=white"></a>
   <a href="https://3nd3r.net/btc"><img alt="Donate with Bitcoin" src="https://img.shields.io/badge/Donate-BTC-f7931a?style=flat-square&logo=bitcoin&logoColor=white"></a>
