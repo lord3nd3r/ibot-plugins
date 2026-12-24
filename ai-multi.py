@@ -5445,7 +5445,9 @@ def _db_set_user_pref(bot, nick, tz=None, tz_label=None, fmt=None):
 # ==================== REMINDERS SYSTEM ====================
 
 def _parse_duration(s):
-    """Parse duration string like '24h', '10m', '45s', '2d', '1h30m', '2.5h'.
+    """Parse duration string like '24h', '10m', '45s', '2d', '1h30m', '2.5h',
+    '1w', '1mo', '1y', '1y6mo', '2w3d'.
+    Units: y = 365 days, mo = 30 days, w = 7 days, d, h, m (minutes), s.
     Returns total duration in seconds (float) or None if invalid.
     """
     if not s or not isinstance(s, str):
@@ -5453,13 +5455,28 @@ def _parse_duration(s):
     s = s.strip().lower()
     
     # Try parsing combined time format like 1d2h30m45s or 1.5h or 10m
-    pattern = re.compile(r'^(?:(?P<days>\d+(?:\.\d+)?)d)?(?:(?P<hours>\d+(?:\.\d+)?)h)?(?:(?P<minutes>\d+(?:\.\d+)?)m)?(?:(?P<seconds>\d+(?:\.\d+)?)s)?$')
+    # 'mo' (months) must come before the bare 'm' (minutes) alternative.
+    pattern = re.compile(
+        r'^(?:(?P<years>\d+(?:\.\d+)?)y)?'
+        r'(?:(?P<months>\d+(?:\.\d+)?)mo)?'
+        r'(?:(?P<weeks>\d+(?:\.\d+)?)w)?'
+        r'(?:(?P<days>\d+(?:\.\d+)?)d)?'
+        r'(?:(?P<hours>\d+(?:\.\d+)?)h)?'
+        r'(?:(?P<minutes>\d+(?:\.\d+)?)m(?!o))?'
+        r'(?:(?P<seconds>\d+(?:\.\d+)?)s)?$'
+    )
     match = pattern.match(s)
     if not match or not any(match.groupdict().values()):
         return None
     
     parts = match.groupdict()
     total_sec = 0.0
+    if parts.get('years'):
+        total_sec += float(parts['years']) * 365 * 86400.0
+    if parts.get('months'):
+        total_sec += float(parts['months']) * 30 * 86400.0
+    if parts.get('weeks'):
+        total_sec += float(parts['weeks']) * 7 * 86400.0
     if parts.get('days'):
         total_sec += float(parts['days']) * 86400.0
     if parts.get('hours'):
@@ -5502,6 +5519,7 @@ REMINDER_MAX_LEN = 300            # characters per reminder message
 REMINDER_DELIVER_BATCH = 10       # reminders delivered per worker pass
 REMINDER_DELIVER_GAP = 1.0        # seconds between delivered reminders
 REMINDER_LIST_MAX = 5             # reminders shown by $remind list
+REMINDER_MAX_SECONDS = 5 * 365 * 86400   # longest allowed duration (5 years)
 
 
 _REMIND_CLOCK_RE = re.compile(
@@ -5854,9 +5872,9 @@ def _deliver_due_reminders(bot, stop_event=None, retry_state=None, max_attempts=
         delivered = False
         try:
             if channel.startswith('#'):
-                delivered = bool(send(bot, channel, f"{shown_nick}: ⏰ Reminder: {msg}", stop_event=stop_event))
+                delivered = bool(send(bot, channel, f"{shown_nick}: ⏰ Reminder #{rem_id}: {msg}", stop_event=stop_event))
             else:
-                bot.say(f"⏰ Reminder: {msg}", nick)
+                bot.say(f"⏰ Reminder #{rem_id}: {msg}", nick)
                 delivered = True
         except Exception:
             _log(bot).exception('Failed to deliver reminder %s to %s', rem_id, nick)
@@ -9398,7 +9416,7 @@ def _nl_feature_dispatch(bot, trigger, cmd, args, is_pm):
 
 
 def _nl_features_try(bot, trigger, line, is_pm):
-    """Route plain-English translate / quickdraw / meme requests to the real commands."""
+    """Route plain-English translate / quickdraw / meme / topic requests to the real commands."""
     try:
         if getattr(trigger, 'is_relayed', False):
             return False
@@ -9439,6 +9457,12 @@ def _nl_features_try(bot, trigger, line, is_pm):
                 args = _nl_parse_meme(body, mod)
                 if args:
                     return _nl_feature_dispatch(bot, trigger, 'meme', args, is_pm)
+        if 'topic' in low and 'topic' not in deny:
+            mod = _load_sibling_plugin('topic')
+            if mod is not None and hasattr(mod, 'parse_plain_english'):
+                args = mod.parse_plain_english(body)
+                if args is not None:
+                    return _nl_feature_dispatch(bot, trigger, 'topic', args, is_pm)
         return False
     except Exception:
         try:
@@ -11431,7 +11455,8 @@ _NL_REM_DEL_NOID_RE = re.compile(
     re.IGNORECASE,
 )
 _NL_REM_DUR_UNIT = (
-    r'(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)'
+    r'(?:seconds?|secs?|s|minutes?|mins?|months?|mos?|mo|m|hours?|hrs?|h|days?|d'
+    r'|weeks?|wks?|w|years?|yrs?|y)'
 )
 _NL_REM_DUR_RE = re.compile(
     rf'(?<!\w)(?:in|for)\s+(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>{_NL_REM_DUR_UNIT})\b'
@@ -11470,8 +11495,14 @@ def _nl_remind_unit(unit):
     u = (unit or '').lower()
     if u.startswith('s'):
         return 's'
+    if u in ('mo', 'mos') or u.startswith('month'):
+        return 'mo'
     if u.startswith('m'):
         return 'm'
+    if u.startswith('w'):
+        return 'w'
+    if u.startswith('y'):
+        return 'y'
     if u.startswith('h'):
         return 'h'
     return 'd'
@@ -11498,7 +11529,7 @@ def _nl_remind_extract_time(body):
     if wm:
         unit = _nl_remind_unit(wm.group('hunit') or wm.group('qunit'))
         if wm.group('half'):
-            qty = {'h': '30m', 'd': '12h', 'm': '30s'}.get(unit)
+            qty = {'h': '30m', 'd': '12h', 'm': '30s', 'w': '3.5d', 'mo': '15d', 'y': '182.5d'}.get(unit)
             spec = qty
         else:
             q = wm.group('qword').lower()
@@ -11693,7 +11724,7 @@ def _nl_remind_try(bot, trigger, line):
         return False
 
 
-@plugin.command('remind')
+@plugin.command('remind', 'reminder')
 @plugin.rate(user=3)
 def remind(bot, trigger):
     """Set a timed reminder, or list/cancel active reminders.
@@ -11792,14 +11823,14 @@ def remind(bot, trigger):
     duration_str = parts[0]
     seconds = _parse_duration(duration_str)
     if not seconds:
-        bot.reply(f'Invalid duration format "{duration_str}". Examples: 24h, 10m, 45s, 2d, 1h30m.')
+        bot.reply(f'Invalid duration format "{duration_str}". Examples: 24h, 10m, 45s, 2d, 1w, 1mo, 1y, 1h30m.')
         return
     
     if seconds < 5:
         bot.reply('Reminder duration must be at least 5 seconds.')
         return
-    if seconds > 365 * 86400:
-        bot.reply('Reminder duration cannot exceed 365 days.')
+    if seconds > REMINDER_MAX_SECONDS:
+        bot.reply('Reminder duration cannot exceed 5 years.')
         return
     
     # Extract message after duration_str

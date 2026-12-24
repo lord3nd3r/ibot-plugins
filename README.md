@@ -25,7 +25,7 @@ The command prefix used here (and by glitchy) is `$`. ibot's default is `.` — 
 - **AI chat** — talks when addressed, with xAI Grok, local Ollama, or any OpenAI-compatible API, plus memory, web search, and per-channel prompts
 - **Games and a coin economy** — mugging, casino games, trivia, hunting, a bartender, karma, and moo
 - **Moderation** — antispam, join/part flood protection, auto-voice, and auto-op
-- **Channel utilities** — weather, stocks, YouTube and URL titles, RSS feeds, wiki, polls, quotes, and more
+- **Channel utilities** — weather, stocks, YouTube and URL titles, RSS feeds, wiki, polls, quotes, a segmented topic manager (`$topic`), and more
 - **Hot reload** — on [ibot](https://github.com/lord3nd3r/ibot), `$reload` and `$rehash` pick up changes without dropping the IRC connection
 
 ## 🚀 Quick start with ibot
@@ -160,6 +160,7 @@ Click a name for the full command list and notes. [`commands.md`](commands.md) i
 | **monitor** | Per-channel chatter stats (lines, words, actions, kicks, joins, parts) | [docs/monitor.md](docs/monitor.md) |
 | **wiki** | Search Grokepedia, then Wikipedia | [docs/wiki.md](docs/wiki.md) |
 | **quote** | Save and search a channel quote database; vote with `$q up <id>` / `$q down <id>`, see `$q best` | [docs/quote.md](docs/quote.md) |
+| **topic** | Segmented channel topic manager (`$topic`, `$topic add`, `$topic del [index]`, `$topic set`, `$topic swap`, `$topic sep`) and plain-English `glitchy add <text> to the topic` | [docs/topic.md](docs/topic.md) |
 | **translate** | Quick single-line translation (`$tr <lang> <text>`, `$de-en <text>`) and plain-English `glitchy translate <text> to <lang>` | [docs/translate.md](docs/translate.md) |
 | **rizonhelp** | Rizon network help topics and FAQ | [docs/rizonhelp.md](docs/rizonhelp.md) |
 | **tell** | Store a message for an offline nick and deliver it by PM when they next speak | [docs/tell.md](docs/tell.md) |

@@ -173,7 +173,7 @@ NORMAL_FAIL_CHANCE = 25
 
 # Gambling
 GAMBLE_MIN_BET = 1
-GAMBLE_MAX_BET = 1_000_000_000  # 1B max bet to slow hyperinflation
+GAMBLE_MAX_BET = 1_000_000_000_000  # 1T max bet to slow hyperinflation
 BET_BASE_WIN_CHANCE = 40
 
 # Anti-bullying / whale protection

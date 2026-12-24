@@ -12,7 +12,7 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 
 | Script | Description |
 |--------|-------------|
-| [🧠 AI Chatbot](docs/ai-multi.md) | Talk to the bot via Grok, Ollama, or an OpenAI-compatible API; `$unhinged`, `$aistats`, `$throttle`, `$aipardon` |
+| [🧠 AI Chatbot](docs/ai-multi.md) | Talk to the bot via Grok, Ollama, or an OpenAI-compatible API; `$unhinged`, `$aistats`, `$throttle`, `$aipardon`; reminders `$remind` (alias `$reminder`) with durations like `10m`, `2d`, `1w`, `1mo`, `1y` |
 | [🍺 Bartender](docs/beer.md) | Virtual bar with drinks, bar food (`$pizza`, `$burger`, `$taco`, `$wings`, and more), tips, and a unified coin economy |
 | [🌿 Weed & Trippy](docs/weed.md) | Themed smoke/trip messages with countdown animations (incl. `$hoss`); `$in` joins a countdown and the sesh until the cooldown ends; anyone (even if already in) can `$in` to snag it from whoever holds it |
 | [💰 Coins & Mugging](docs/mug.md) | IRC economy — coins, mugging, bounties, shop, gambling; `$godmode` is global and persistent |
@@ -52,6 +52,7 @@ The examples use the **`$`** prefix (what the `glitchy` bot uses, `prefix = \$` 
 | [💅 Bitches](docs/bitches.md) | `$bitches [nick]` rounds up some bitches, Gone in 60 Seconds style |
 | [🎯 Weapons / Fire Everything](docs/fire.md) | bMotion-style weapons: `$fire <target>`, `$fire <weapon> at <target>`, `$fire everything at <target>`, `$nuke`, `$arsenal`; plain-English `glitchy shoot <nick>` / `glitchy fire everything at <nick>` |
 | [⚡ Powers](docs/power.md) | Each chatter can save up to two canon superpowers; glitchy remembers them (`$power`, `$power add`, `$power add <1|2> <desc>` to set a slot, `$power list`, `$power help`, `$power on`/`off` per channel, off by default) |
+| [📌 Channel Topic](docs/topic.md) | Segmented channel topic manager: `$topic` / `$topic list` shows numbered segments; `$topic add <text>`, `$topic del [index]`, `$topic set <index> <text>`, `$topic swap <i> <j>`, `$topic sep [separator]` (edits: halfops/ops, channel admins, bot admins); plain-English `glitchy add <text> to the topic` / `glitchy show the topic` |
 | [🌐 Translation](docs/translate.md) | Quick single-line translation (`$tr <lang> <text>`, `$de-en <text>`); plain-English `glitchy translate <text> to <lang>` |
 | [🤠 Quickdraw](docs/quickdraw.md) | Fast reaction game (`$quickdraw`, `$qd`, `$pinggame`) with millisecond times, coin rewards, and `$quickdraw top` |
 | [🏓 CTCP Ping](docs/ping.md) | Colored CTCP latency meter (`$ping`, `$ping <nick>`) with 10-segment bar, emoji speed tiers, and plain-English `glitchy ping me` |

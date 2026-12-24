@@ -1852,7 +1852,7 @@ def test_reminders_worker_delivers_after_simulated_rehash(ai, tmp_path):
         time.sleep(0.1)
     bot.memory['grok_worker_stop'].set()
     new.join(timeout=6)
-    assert sent and sent[0][0] == '#Cyberspace' and 'Reminder: Test' in sent[0][1]
+    assert sent and sent[0][0] == '#Cyberspace' and 'Reminder #' in sent[0][1] and 'Reminder: Test' not in sent[0][1]
     assert ai._db_list_user_reminders(bot, 'End3r') == []
 
 
@@ -2774,3 +2774,75 @@ def test_b10_fact_confidence_validation_and_candidate_excerpt(ai, stateful_ai_bo
     cands = ai._select_fact_learning_candidates(stale_log, own_nicks={'glitchy'})
     assert 'OldUser' not in cands
     assert 'RecentUser' in cands
+
+
+# --- reminder weeks / months / years, $reminder alias, delivery id -----------
+def test_parse_duration_weeks_months_years(ai):
+    D = 86400
+    assert ai._parse_duration('1w') == 7 * D
+    assert ai._parse_duration('2w') == 14 * D
+    assert ai._parse_duration('1mo') == 30 * D
+    assert ai._parse_duration('6mo') == 180 * D
+    assert ai._parse_duration('1y') == 365 * D
+    assert ai._parse_duration('1Y') == 365 * D
+    assert ai._parse_duration('1MO') == 30 * D
+    assert ai._parse_duration('2W') == 14 * D
+    assert ai._parse_duration('1y6mo') == (365 + 180) * D
+    assert ai._parse_duration('2w3d') == 17 * D
+    assert ai._parse_duration('1mo2w3d4h') == (30 + 14 + 3) * D + 4 * 3600
+    # minutes still minutes
+    assert ai._parse_duration('1m') == 60
+    assert ai._parse_duration('10m') == 600
+    assert ai._parse_duration('1h30m') == 5400
+    assert ai._parse_duration('1mon') is None
+    assert ai._parse_duration('1y6m') == 365 * D + 360  # 6m = 6 minutes
+
+
+def test_remind_accepts_week_month_year_units(ai, stateful_ai_bot):
+    bot = stateful_ai_bot
+    for spec in ('1w Check on weasel', '1mo Pay rent', '1y Check on weasel', '1y6mo Later', '2w3d Soon'):
+        bot.replies.clear()
+        ai.remind(bot, _RemindTrigger(spec, sender='#computertech'))
+        assert any('set in #computertech!' in r for r in bot.replies), (spec, bot.replies)
+    bot.replies.clear()
+    ai.remind(bot, _RemindTrigger('6y Too far', sender='#computertech'))
+    assert any('cannot exceed 5 years' in r for r in bot.replies)
+    bot.replies.clear()
+    ai.remind(bot, _RemindTrigger('1q Bad', sender='#computertech'))
+    assert any('1w, 1mo, 1y' in r for r in bot.replies)
+
+
+def test_reminder_alias_registered(ai):
+    import inspect
+    src = inspect.getsource(ai)
+    assert "@plugin.command('remind', 'reminder')" in src
+
+
+def test_nl_remind_week_month_year(ai):
+    P = lambda x: ai._nl_remind_parse(x, 'glitchy')
+    assert P('glitchy remind me in 1 week to check on weasel') == ('set', '1w', 'check on weasel', None)
+    assert P('glitchy remind me in 2 weeks to check on weasel') == ('set', '2w', 'check on weasel', None)
+    assert P('glitchy remind me in 1 month to pay rent') == ('set', '1mo', 'pay rent', None)
+    assert P('glitchy remind me in 2 months to pay rent') == ('set', '2mo', 'pay rent', None)
+    assert P('glitchy remind me in 1 year to check on weasel') == ('set', '1y', 'check on weasel', None)
+    assert P('glitchy remind me in 1y to check on weasel') == ('set', '1y', 'check on weasel', None)
+    assert P('glitchy remind me in 1mo to pay rent') == ('set', '1mo', 'pay rent', None)
+    assert P('glitchy remind me in 1 minute to check oven') == ('set', '1m', 'check oven', None)
+    assert P('glitchy remind me in 2 weeks and 3 days to x') == ('set', '2w3d', 'x', None)
+    assert P('glitchy remind me in a week to x') == ('set', '1w', 'x', None)
+    assert P('glitchy remind me in a month to x') == ('set', '1mo', 'x', None)
+
+
+def test_reminder_delivery_includes_id(ai, stateful_ai_bot, monkeypatch):
+    bot = stateful_ai_bot
+    monkeypatch.setattr(ai, 'REMINDER_DELIVER_GAP', 0)
+    monkeypatch.setattr(ai, 'SEND_DELAY', 0)
+    past = time.time() - 5
+    ch_id = ai._db_add_reminder(bot, 'Boliver', '#computertech', 'Check on weasel', past, nick_display='Boliver')
+    pm_id = ai._db_add_reminder(bot, 'Boliver', 'Boliver', 'pm thing', past, nick_display='Boliver')
+    delivered = []
+    bot.say = lambda text, dest=None: delivered.append((dest, text))
+    ai._deliver_due_reminders(bot, retry_state={})
+    texts = [t for _, t in delivered]
+    assert any(f'Reminder #{ch_id}: Check on weasel' in t for t in texts), texts
+    assert any(t == f'\u23f0 Reminder #{pm_id}: pm thing' for t in texts), texts
