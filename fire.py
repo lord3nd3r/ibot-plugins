@@ -176,6 +176,17 @@ WEAPONS = {
          ('say', '🐦 {s} sends the pigeons at {t}, but {t} starts doing pigeon impressions and they adopt {t} as their leader. MISS!')],
         [('say', "🐦💩 The pigeons turn on {s}, who is now covered head to toe in pigeon shit. {d} self-dmg."),
          ('say', '🐦💩 {s} opens the pigeon crate from the wrong end. Covered in feathers and regret. {d} self-dmg.')]),
+    'ducks': _W('angry ducks',
+        [('say', "🦆 {s} launches a furious flock of ducks at {t}. Quacking chaos and webbed-foot slaps everywhere. {d} dmg."),
+         ('me', 'unleashes a squad of angry ducks on {t}. Feathers fly as they bite {t} on the ankles. {d} dmg 🦆')],
+        [('say', "🦆💥 CRITICAL QUACK! A horse-sized duck body-slams {t} straight through the floor. {d} dmg."),
+         ('say', "🦆💥 CRITICAL QUACK! The lead mallard dive-bombs {t} at Mach 2 with a stale baguette. {d} dmg.")],
+        [('say', "🦆☠️ {s} fires the entire duck pond at {t}. {t} is quacked into oblivion. FATAL! {d} dmg. !bef won't save them now."),
+         ('say', "🦆☠️ A hundred angry ducks descend on {t} like feathered piranhas. FATAL! {d} dmg. Not even breadcrumbs left.")],
+        [('say', "🦆 {s} fires ducks at {t}, but {t} yells '!bef' and the whole flock becomes their best friends. MISS!"),
+         ('say', "🦆 {s} launches ducks at {t}, but they spot a pond and fly away. ·°'`'°-.,¸¸.·°'` MISS!")],
+        [('say', "🦆🤦 The ducks turn on {s} and chase them out of the channel, quacking furiously. {d} self-dmg."),
+         ('say', "🦆🤦 {s} tries to load a duck into the cannon. The duck bites {s} and steals their wallet. {d} self-dmg.")]),
     'trebuchet': _W('the trebuchet',
         [('me', "loads the trebuchet and hurls a 90kg cow at {t}. {d} dmg 🐄"),
          ('say', "🏰 {s} fires the trebuchet at {t}. A flaming piano sails across the channel. {d} dmg 🎹🔥")],
@@ -296,7 +307,7 @@ ALIASES = {
     'torpedo': 'torpedoes', 'torpedoes': 'torpedoes', 'photon': 'torpedoes', 'photons': 'torpedoes',
     'photontorpedo': 'torpedoes', 'photontorpedoes': 'torpedoes',
     'phaser': 'phasers', 'phasers': 'phasers',
-    'nuke': 'nuke', 'nukes': 'nuke', 'atomic': 'nuke', 'thermonuclear': 'nuke', 'bomb': 'nuke',
+    'nuke': 'nuke', 'nukes': 'nuke', 'atomic': 'nuke', 'thermonuclear': 'nuke', 'bomb': 'nuke', 'bombs': 'nuke',
     'missile': 'missiles', 'missiles': 'missiles', 'rocket': 'missiles', 'rockets': 'missiles',
     'railgun': 'railgun', 'railguns': 'railgun',
     'orbital': 'orbital', 'ion': 'orbital', 'spacelaser': 'orbital', 'spacelasers': 'orbital',
@@ -304,27 +315,29 @@ ALIASES = {
     'cannon': 'cannon', 'cannons': 'cannon', 'bfg': 'cannon', 'bfg9000': 'cannon',
     'bee': 'bees', 'bees': 'bees', 'shark': 'sharks', 'sharks': 'sharks', 'lasersharks': 'sharks',
     'pigeon': 'pigeons', 'pigeons': 'pigeons',
+    'duck': 'ducks', 'ducks': 'ducks', 'mallard': 'ducks', 'mallards': 'ducks',
     'trebuchet': 'trebuchet', 'trebuchets': 'trebuchet', 'anvil': 'anvil', 'anvils': 'anvil',
-    'sink': 'sink', 'kitchensink': 'sink',
+    'sink': 'sink', 'sinks': 'sink', 'kitchensink': 'sink', 'kitchensinks': 'sink',
     'catapult': 'catapult', 'catapults': 'catapult',
-    'florida': 'florida', 'floridaman': 'florida',
+    'florida': 'florida', 'floridaman': 'florida', 'floridamen': 'florida',
     'meme': 'meme', 'memes': 'meme',
-    'tactical': 'tactical', 'strike': 'tactical', 'airstrike': 'tactical',
+    'tactical': 'tactical', 'strike': 'tactical', 'strikes': 'tactical', 'airstrike': 'tactical', 'airstrikes': 'tactical',
     'everything': 'everything', 'all': 'everything', 'arsenal': 'everything',
 }
 
 # multi-word weapon phrases -> alias key
 PHRASES = {
     'photon torpedoes': 'torpedoes', 'photon torpedo': 'torpedoes',
-    'orbital cannon': 'orbital', 'orbital ion cannon': 'orbital', 'ion cannon': 'orbital',
+    'orbital cannon': 'orbital', 'orbital cannons': 'orbital', 'orbital ion cannon': 'orbital', 'orbital ion cannons': 'orbital', 'ion cannon': 'orbital', 'ion cannons': 'orbital',
     'space laser': 'orbital', 'space lasers': 'orbital',
-    'kitchen sink': 'sink', 'laser sharks': 'sharks', 'sharks with lasers': 'sharks',
-    'laser beams': 'lasers', 'laser beam': 'lasers', 'florida man': 'florida',
+    'kitchen sink': 'sink', 'kitchen sinks': 'sink', 'laser sharks': 'sharks', 'sharks with lasers': 'sharks',
+    'laser beams': 'lasers', 'laser beam': 'lasers', 'florida man': 'florida', 'florida men': 'florida',
     'all weapons': 'everything', 'all the weapons': 'everything', 'the whole arsenal': 'everything',
     'whole arsenal': 'everything', 'everything you got': 'everything', "everything you've got": 'everything',
     'everything you have': 'everything', 'the works': 'everything',
-    'tactical nuke': 'nuke', 'tactical nukes': 'nuke', 'tactical strike': 'tactical',
-    'rail gun': 'railgun', 'tactical pigeons': 'pigeons',
+    'tactical nuke': 'nuke', 'tactical nukes': 'nuke', 'tactical strike': 'tactical', 'tactical strikes': 'tactical',
+    'rail gun': 'railgun', 'rail guns': 'railgun', 'tactical pigeons': 'pigeons',
+    'angry ducks': 'ducks', 'attack ducks': 'ducks', 'flock of ducks': 'ducks', 'rubber duck': 'ducks', 'rubber ducks': 'ducks',
 }
 
 # command name -> fixed weapon (None = random)
@@ -344,7 +357,7 @@ PREPS = ('at', 'on', 'toward', 'towards', 'against')
 
 def weapon_list_text():
     names = ['everything', 'lasers', 'torpedoes', 'phasers', 'nuke', 'missiles', 'railgun', 'orbital',
-             'cannon/bfg', 'bees', 'sharks', 'pigeons', 'trebuchet', 'anvil', 'sink', 'catapult',
+             'cannon/bfg', 'bees', 'sharks', 'pigeons', 'ducks', 'trebuchet', 'anvil', 'sink', 'catapult',
              'florida', 'meme', 'tactical']
     return ("🎯 Arsenal: " + ", ".join(names) +
             " | $fire <target> | $fire <weapon> at <target> | $fire everything at <target>")
@@ -591,7 +604,7 @@ _NL_POLITE_ORDER_RE = re.compile(
 _LEAD = r"(?:(?:please|pls|plz|go|now|just|hey|yo|ok|okay)\s+)*"
 _POLITE = r"(?:(?:can|could|would|will)\s+(?:you|u|ya)\s+(?:please\s+)?)?"
 _NICK = r"(?P<t>@?[^\s,!?;:]+)"
-_TAIL = r"(?:\s+(?:please|pls|plz|now|lol|lmao))?\s*[!.]*\s*$"
+_TAIL = r"(?:\s+(?:for\s+(?:that|this|me)|right\s+now|please|pls|plz|now|already|again|lol|lmao|rofl|haha))*\s*[!.]*\s*$"
 _WPN = r"(?P<w>(?:(?:the|a|an|some|your|my)\s+)?[a-z][a-z '\-]*?)"
 
 _NL_EVERYTHING_RE = re.compile(

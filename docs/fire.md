@@ -38,7 +38,7 @@ bMotion-style weapons for the channel. Pick a target, pick a weapon (or fire **e
 
 `$shoot` belongs to the hunting game ([hunt.md](hunt.md)), so this plugin does not register it. Plain-English "glitchy shoot Bob" still works (see below).
 
-**Arsenal:** `everything`, `lasers`, `torpedoes` (photon torpedoes), `phasers`, `nuke`, `missiles`/`rockets`, `railgun`, `orbital` (orbital ion cannon, space laser), `cannon`/`bfg`, `bees`, `sharks` (sharks with laser beams), `pigeons` (tactical pigeons), `trebuchet`, `anvil`, `sink` (kitchen sink), `catapult`, `florida`, `meme`, `tactical` (tactical strike).
+**Arsenal:** `everything`, `lasers`, `torpedoes` (photon torpedoes), `phasers`, `nuke`, `missiles`/`rockets`, `railgun`, `orbital` (orbital ion cannon, space laser), `cannon`/`bfg`, `bees`, `sharks` (sharks with laser beams), `pigeons` (tactical pigeons), `ducks` (angry ducks), `trebuchet`, `anvil`, `sink` (kitchen sink), `catapult`, `florida`, `meme`, `tactical` (tactical strike).
 
 ### Outcomes
 

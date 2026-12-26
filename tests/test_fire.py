@@ -430,3 +430,22 @@ def test_all_templates_format_and_fit_one_line(fire):
                     assert len(text) <= 400, (key, outcome, len(text))
                     if key == 'everything':
                         assert len(text) <= 360, (outcome, len(text), text)
+
+
+def test_plural_weapons_and_trailing_phrases(fire):
+    assert fire.parse_args("kitchen sinks at Golden1") == ("sink", "Golden1", "attack")
+    assert fire.parse_args("sinks at Golden1") == ("sink", "Golden1", "attack")
+    assert fire.parse_plain_english("glitchy fire a kitchen sinks at Golden1") == "sink Golden1"
+    assert fire.parse_plain_english("glitchy fire some kitchen sinks at Pomni for that") == "sink Pomni"
+    assert fire.parse_plain_english("glitchy shoot some kitchen sinks at Pomni for that") == "sink Pomni"
+    assert fire.parse_plain_english("glitchy nuke Bob right now please") == "nuke Bob"
+    assert fire.parse_plain_english("glitchy fire rail guns at Bob for me lol") == "railgun Bob"
+
+
+def test_ducks_weapon(fire):
+    assert "ducks" in fire.WEAPONS
+    assert "ducks" in fire.weapon_list_text()
+    assert fire.parse_args("ducks at Pomni") == ("ducks", "Pomni", "attack")
+    assert fire.parse_args("duck at Pomni") == ("ducks", "Pomni", "attack")
+    assert fire.parse_plain_english("glitchy fire ducks at Pomni") == "ducks Pomni"
+    assert fire.parse_plain_english("glitchy shoot some angry ducks at Pomni for that") == "ducks Pomni"
